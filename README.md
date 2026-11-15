@@ -3,7 +3,7 @@
 <div align="center">
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge&logo=home-assistant)](https://github.com/hacs/default)
-[![version](https://img.shields.io/badge/Versión-v1.2.0-blue.svg?style=for-the-badge&logo=git)](manifest.json)
+[![version](https://img.shields.io/badge/Versión-v1.2.0-blue.svg?style=for-the-badge&logo=git)](custom_components/renfe_cercanias/manifest.json)
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2024.1+-brightgreen.svg?style=for-the-badge&logo=home-assistant)](https://www.home-assistant.io/)
 [![License](https://img.shields.io/badge/Licencia-MIT-green.svg?style=for-the-badge)](LICENSE)
 
