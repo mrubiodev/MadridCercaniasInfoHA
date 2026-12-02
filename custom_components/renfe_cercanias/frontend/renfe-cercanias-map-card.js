@@ -51,6 +51,63 @@ const MADRID_KEY_STATIONS = [
   { name: "Aranjuez", lat: 40.0345, lon: -3.6186 }
 ];
 
+const MAP_TILE_STYLES = {
+  streets: [
+    {
+      url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+      options: {
+        attribution: "Tiles &copy; Esri",
+        maxNativeZoom: 19,
+        maxZoom: 19,
+      },
+    },
+  ],
+  light: [
+    {
+      url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+      options: {
+        attribution: "Tiles &copy; Esri",
+        maxNativeZoom: 16,
+        maxZoom: 19,
+      },
+    },
+    {
+      url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+      options: {
+        maxNativeZoom: 16,
+        maxZoom: 19,
+      },
+    },
+  ],
+  dark: [
+    {
+      url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+      options: {
+        attribution: "Tiles &copy; Esri",
+        maxNativeZoom: 16,
+        maxZoom: 19,
+      },
+    },
+    {
+      url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+      options: {
+        maxNativeZoom: 16,
+        maxZoom: 19,
+      },
+    },
+  ],
+  ign: [
+    {
+      url: "https://www.ign.es/wmts/ign-base?service=WMTS&request=GetTile&version=1.0.0&layer=IGNBaseTodo&style=default&format=image/jpeg&tileMatrixSet=GoogleMapsCompatible&tileMatrix={z}&tileRow={y}&tileCol={x}",
+      options: {
+        attribution: '&copy; <a href="https://www.ign.es">IGN Espa&ntilde;a</a>',
+        maxNativeZoom: 19,
+        maxZoom: 19,
+      },
+    },
+  ],
+};
+
 function getLineColor(line) {
   const clean = (line || "").trim().toUpperCase();
   return LINE_COLORS[clean] || LINE_COLORS.DEFAULT;
@@ -63,17 +120,17 @@ function loadLeaflet(callback) {
   }
   const existingScript = document.getElementById("leaflet-js");
   if (existingScript) {
-    if (window.L) {
+    let resolved = false;
+    const finish = () => {
+      if (resolved) return;
+      resolved = true;
+      clearInterval(interval);
       callback();
-      return;
-    }
-    existingScript.addEventListener("load", () => callback());
+    };
     const interval = setInterval(() => {
-      if (window.L) {
-        clearInterval(interval);
-        callback();
-      }
+      if (window.L) finish();
     }, 100);
+    existingScript.addEventListener("load", finish, { once: true });
     setTimeout(() => clearInterval(interval), 5000);
     return;
   }
@@ -104,6 +161,8 @@ class RenfeCercaniasMapCard extends HTMLElement {
       height: config.height || 440,
       zoom: config.zoom || 11,
       line_filter: config.line_filter || "",
+      map_style: config.map_style || "auto",
+      tile_url: config.tile_url || "",
       show_stations: config.show_stations !== false,
       show_filter_bar: config.show_filter_bar !== false,
       ...config
@@ -357,6 +416,27 @@ class RenfeCercaniasMapCard extends HTMLElement {
     });
   }
 
+  _getTileLayerSpecs() {
+    if (this._config.tile_url) {
+      return [
+        {
+          url: this._config.tile_url,
+          options: {
+            attribution: this._config.tile_attribution || "",
+            maxZoom: 19,
+          },
+        },
+      ];
+    }
+    const isDarkMode =
+      this._hass?.themes?.darkMode ||
+      document.querySelector("html")?.getAttribute("theme") === "dark";
+    const requestedStyle = (this._config.map_style || "auto").toLowerCase();
+    const resolvedStyle =
+      requestedStyle === "auto" ? (isDarkMode ? "dark" : "streets") : requestedStyle;
+    return MAP_TILE_STYLES[resolvedStyle] || MAP_TILE_STYLES.streets;
+  }
+
   _createMap() {
     const container = this.shadowRoot.getElementById("map-container");
     if (!container || this._map) return;
@@ -367,15 +447,9 @@ class RenfeCercaniasMapCard extends HTMLElement {
 
     this._map = window.L.map(container).setView([defaultLat, defaultLon], zoom);
 
-    const isDarkMode = this._hass?.themes?.darkMode || document.querySelector("html")?.getAttribute("theme") === "dark";
-    const tileTheme = isDarkMode ? "dark_all" : "rastertiles/voyager";
-    const tileUrl = `https://{s}.basemaps.cartocdn.com/${tileTheme}/{z}/{x}/{y}{r}.png`;
-
-    window.L.tileLayer(tileUrl, {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-      subdomains: 'abcd',
-      maxZoom: 19,
-    }).addTo(this._map);
+    this._getTileLayerSpecs().forEach((spec) => {
+      window.L.tileLayer(spec.url, spec.options).addTo(this._map);
+    });
 
     this._stationsLayer = window.L.layerGroup().addTo(this._map);
     this._markersLayer = window.L.layerGroup().addTo(this._map);
@@ -435,18 +509,29 @@ class RenfeCercaniasMapCard extends HTMLElement {
     }
 
     // 2. Comprobar explorador (suele tener todos los trenes de Madrid)
-    const explorerState = this._hass.states["sensor.renfe_cercanias_explorador"];
+    const explorerState =
+      this._hass.states["sensor.renfe_cercanias_explorador_explorador"] ||
+      this._hass.states["sensor.renfe_cercanias_explorador"] ||
+      Object.values(this._hass.states).find(
+        (s) => s.entity_id.startsWith("sensor.") && s.attributes?.mode === "explorer"
+      );
     if (explorerState?.attributes?.positions) {
       addList(explorerState.attributes.positions);
     }
 
     // 3. Agregar de cualquier otra entidad de cercanías existente
     for (const eid of Object.keys(this._hass.states)) {
-      if (eid.startsWith("sensor.renfe_cercanias") || eid.startsWith("sensor.cercanias")) {
-        const ent = this._hass.states[eid];
-        if (ent?.attributes?.positions) {
-          addList(ent.attributes.positions);
-        }
+      if (!eid.startsWith("sensor.")) continue;
+      const ent = this._hass.states[eid];
+      const attrs = ent?.attributes || {};
+      if (
+        Array.isArray(attrs.positions) &&
+        (attrs.journey_name !== undefined ||
+          attrs.mode === "explorer" ||
+          eid.startsWith("sensor.renfe_cercanias") ||
+          eid.startsWith("sensor.cercanias"))
+      ) {
+        addList(attrs.positions);
       }
     }
 
@@ -546,13 +631,19 @@ class RenfeCercaniasMapCard extends HTMLElement {
   }
 
   static getStubConfig(hass, entities) {
-    const explorer = entities.find(e => e === "sensor.renfe_cercanias_explorador");
+    const explorer = entities.find(
+      (e) =>
+        e === "sensor.renfe_cercanias_explorador_explorador" ||
+        e === "sensor.renfe_cercanias_explorador" ||
+        hass?.states?.[e]?.attributes?.mode === "explorer"
+    );
     return {
       entity: explorer || "",
       title: "Trenes en Vivo Madrid RT",
       height: 440,
       zoom: 11,
       line_filter: "",
+      map_style: "auto",
       show_filter_bar: true,
       show_stations: true
     };
@@ -580,9 +671,17 @@ class RenfeCercaniasMapCardEditor extends HTMLElement {
   _render() {
     if (!this._hass) return;
 
-    const entities = Object.keys(this._hass.states).filter(
-      (eid) => eid.startsWith("sensor.renfe_cercanias") || eid.startsWith("sensor.cercanias")
-    );
+    const entities = Object.keys(this._hass.states).filter((eid) => {
+      if (!eid.startsWith("sensor.")) return false;
+      const attrs = this._hass.states[eid]?.attributes || {};
+      return (
+        attrs.mode === "explorer" ||
+        attrs.journey_name !== undefined ||
+        Array.isArray(attrs.positions) ||
+        eid.startsWith("sensor.renfe_cercanias") ||
+        eid.startsWith("sensor.cercanias")
+      );
+    });
 
     const lines = ["", "C1", "C2", "C3", "C4", "C5", "C7", "C8", "C9", "C10"];
 
@@ -639,6 +738,17 @@ class RenfeCercaniasMapCardEditor extends HTMLElement {
         </div>
 
         <div class="form-row">
+          <label>Estilo del mapa:</label>
+          <select id="map_style">
+            <option value="auto" ${(this._config.map_style || 'auto') === 'auto' ? 'selected' : ''}>Automático (según tema claro/oscuro)</option>
+            <option value="streets" ${this._config.map_style === 'streets' ? 'selected' : ''}>Callejero (Esri)</option>
+            <option value="light" ${this._config.map_style === 'light' ? 'selected' : ''}>Gris claro (Esri)</option>
+            <option value="dark" ${this._config.map_style === 'dark' ? 'selected' : ''}>Gris oscuro (Esri)</option>
+            <option value="ign" ${this._config.map_style === 'ign' ? 'selected' : ''}>IGN España</option>
+          </select>
+        </div>
+
+        <div class="form-row">
           <label>Altura del mapa (píxeles):</label>
           <input type="number" id="height" min="250" max="900" step="20" value="${this._config.height || 440}">
         </div>
@@ -663,6 +773,7 @@ class RenfeCercaniasMapCardEditor extends HTMLElement {
     this.shadowRoot.getElementById('title').addEventListener('input', (e) => this._valueChanged('title', e.target.value));
     this.shadowRoot.getElementById('entity').addEventListener('change', (e) => this._valueChanged('entity', e.target.value));
     this.shadowRoot.getElementById('line_filter').addEventListener('change', (e) => this._valueChanged('line_filter', e.target.value));
+    this.shadowRoot.getElementById('map_style').addEventListener('change', (e) => this._valueChanged('map_style', e.target.value));
     this.shadowRoot.getElementById('height').addEventListener('change', (e) => this._valueChanged('height', parseInt(e.target.value, 10)));
     this.shadowRoot.getElementById('zoom').addEventListener('change', (e) => this._valueChanged('zoom', parseInt(e.target.value, 10)));
     this.shadowRoot.getElementById('show_filter_bar').addEventListener('change', (e) => this._valueChanged('show_filter_bar', e.target.checked));

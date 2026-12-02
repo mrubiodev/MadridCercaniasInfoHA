@@ -450,7 +450,11 @@ class RenfeGtfsManager:
                 JOIN stop_times st2 ON st.trip_id = st2.trip_id
                 JOIN stops s ON st2.stop_id = s.stop_id
                 WHERE st.stop_id = ?
-                  AND st2.stop_sequence > st.stop_sequence
+                  AND st2.stop_id != st.stop_id
+                  AND (
+                    st2.stop_sequence > st.stop_sequence
+                    OR (st2.stop_sequence = st.stop_sequence AND st2.departure_time > st.departure_time)
+                  )
                 ORDER BY s.stop_name
                 """,
                 (stop_id,),
@@ -504,92 +508,126 @@ class RenfeGtfsManager:
         now_secs = now_mad.hour * 3600 + now_mad.minute * 60 + now_mad.second
 
         conn = sqlite3.connect(self._db_path)
-        today_services = self._active_services(conn, today)
-        tomorrow = today + timedelta(days=1)
-        tomorrow_services = self._active_services(conn, tomorrow) if now_mad.hour >= 21 else set()
-        c = conn.cursor()
+        try:
+            today_services = self._active_services(conn, today)
+            tomorrow = today + timedelta(days=1)
+            tomorrow_services = self._active_services(conn, tomorrow) if now_mad.hour >= 21 else set()
+            c = conn.cursor()
 
-        line_filter = "AND r.route_short_name = ?" if line else ""
+            line_filter = "AND r.route_short_name = ?" if line else ""
 
-        # Optimización: Filtrar destino en la misma consulta SQL (JOIN) en vez de N+1 queries
-        if destination_id:
-            sql = f"""
-            SELECT st.trip_id, st.departure_time,
-                   r.route_short_name, t.trip_headsign, t.service_id
-            FROM stop_times st
-            JOIN trips t ON st.trip_id = t.trip_id
-            JOIN routes r ON t.route_id = r.route_id
-            JOIN stop_times st_dest ON st.trip_id = st_dest.trip_id
-                 AND st_dest.stop_id = ?
-                 AND st_dest.stop_sequence > st.stop_sequence
-            WHERE st.stop_id = ? {line_filter}
-            ORDER BY st.departure_time
-            """
-            params: list[Any] = [destination_id, stop_id]
-            if line:
-                params.append(line)
-        else:
-            sql = f"""
-            SELECT st.trip_id, st.departure_time,
-                   r.route_short_name, t.trip_headsign, t.service_id
-            FROM stop_times st
-            JOIN trips t ON st.trip_id = t.trip_id
-            JOIN routes r ON t.route_id = r.route_id
-            WHERE st.stop_id = ? {line_filter}
-            ORDER BY st.departure_time
-            """
-            params = [stop_id]
-            if line:
-                params.append(line)
+            # Optimización: Filtrar destino en la misma consulta SQL (JOIN) en vez de N+1 queries
+            if destination_id:
+                sql = f"""
+                SELECT st.trip_id, st.departure_time,
+                       r.route_short_name, t.trip_headsign, t.service_id
+                FROM stop_times st
+                JOIN trips t ON st.trip_id = t.trip_id
+                JOIN routes r ON t.route_id = r.route_id
+                JOIN stop_times st_dest ON st.trip_id = st_dest.trip_id
+                     AND st_dest.stop_id = ?
+                     AND (
+                       st_dest.stop_sequence > st.stop_sequence
+                       OR (st_dest.stop_sequence = st.stop_sequence AND st_dest.departure_time > st.departure_time)
+                     )
+                WHERE st.stop_id = ? {line_filter}
+                ORDER BY st.departure_time
+                """
+                params: list[Any] = [destination_id, stop_id]
+                if line:
+                    params.append(line)
+            else:
+                sql = f"""
+                SELECT st.trip_id, st.departure_time,
+                       r.route_short_name, t.trip_headsign, t.service_id
+                FROM stop_times st
+                JOIN trips t ON st.trip_id = t.trip_id
+                JOIN routes r ON t.route_id = r.route_id
+                WHERE st.stop_id = ? {line_filter}
+                ORDER BY st.departure_time
+                """
+                params = [stop_id]
+                if line:
+                    params.append(line)
 
-        c.execute(sql, params)
-        rows = c.fetchall()
-        conn.close()
+            c.execute(sql, params)
+            rows = c.fetchall()
 
-        trains: list[dict[str, Any]] = []
-        for trip_id, dep_time, route, headsign, svc_id in rows:
-            if not dep_time:
-                continue
+            trains: list[dict[str, Any]] = []
+            for trip_id, dep_time, route, headsign, svc_id in rows:
+                if not dep_time:
+                    continue
 
-            sched_secs = self._gtfs_time_to_secs(dep_time)
-            delay_secs = trip_updates.get(trip_id, {}).get(stop_id, 0)
-            real_secs = sched_secs + delay_secs
-            diff = real_secs - now_secs
+                sched_secs = self._gtfs_time_to_secs(dep_time)
+                delay_secs = trip_updates.get(trip_id, {}).get(stop_id, 0)
+                real_secs = sched_secs + delay_secs
+                diff = real_secs - now_secs
 
-            # Soporte cambio de día / medianoche
-            is_valid_service = False
-            if svc_id in today_services:
-                is_valid_service = True
-            elif now_mad.hour >= 21 and sched_secs < 14400 and svc_id in tomorrow_services:
-                # Tren de madrugada de mañana calculado desde noche de hoy
-                diff += 86400
-                is_valid_service = True
-            elif now_mad.hour < 4 and sched_secs >= 86400 and svc_id in today_services:
-                # Tren GTFS codificado > 24h
-                is_valid_service = True
+                # Soporte cambio de día / medianoche
+                is_valid_service = False
+                if svc_id in today_services:
+                    is_valid_service = True
+                elif now_mad.hour >= 21 and sched_secs < 14400 and svc_id in tomorrow_services:
+                    # Tren de madrugada de mañana calculado desde noche de hoy
+                    diff += 86400
+                    is_valid_service = True
+                elif now_mad.hour < 4 and sched_secs >= 86400 and svc_id in today_services:
+                    # Tren GTFS codificado > 24h
+                    is_valid_service = True
 
-            if not is_valid_service:
-                continue
+                if not is_valid_service:
+                    continue
 
-            # Mantener ventana de -60s hasta 3 horas (10800s)
-            if diff < -60 or diff > 10800:
-                continue
+                # Mantener ventana de -60s hasta 3 horas (10800s)
+                if diff < -60 or diff > 10800:
+                    continue
 
-            trains.append(
-                {
-                    "trip_id": trip_id,
-                    "line": route,
-                    "headsign": headsign,
-                    "scheduled": dep_time[:5],
-                    "delay_min": round(delay_secs / 60, 1),
-                    "minutes": max(0.0, round(diff / 60, 1)),
-                    "departure": (
-                        now_mad + timedelta(seconds=max(0, diff))
-                    ).strftime("%H:%M"),
-                }
-            )
-            if len(trains) >= n:
-                break
+                trains.append(
+                    {
+                        "_diff": diff,
+                        "trip_id": trip_id,
+                        "line": route,
+                        "headsign": headsign or "",
+                        "scheduled": dep_time[:5],
+                        "delay_min": round(delay_secs / 60, 1),
+                        "minutes": max(0.0, round(diff / 60, 1)),
+                        "departure": (
+                            now_mad + timedelta(seconds=max(0, diff))
+                        ).strftime("%H:%M"),
+                    }
+                )
+
+            trains.sort(key=lambda item: item["_diff"])
+            trains = trains[:n]
+            for item in trains:
+                item.pop("_diff", None)
+
+            missing_headsign_trips = [t["trip_id"] for t in trains if not t["headsign"]]
+            if missing_headsign_trips:
+                placeholders = ",".join("?" for _ in missing_headsign_trips)
+                c.execute(
+                    f"""
+                    SELECT st.trip_id, st.stop_sequence, st.departure_time, s.stop_name
+                    FROM stop_times st
+                    JOIN stops s ON st.stop_id = s.stop_id
+                    WHERE st.trip_id IN ({placeholders})
+                    """,
+                    missing_headsign_trips,
+                )
+                best_dest: dict[str, tuple[int, int, str]] = {}
+                for tid, seq, dep, sname in c.fetchall():
+                    try:
+                        dep_secs = self._gtfs_time_to_secs(dep) if dep else 0
+                    except ValueError:
+                        dep_secs = 0
+                    cand = (int(seq or 0), dep_secs, sname or "")
+                    if tid not in best_dest or cand[:2] > best_dest[tid][:2]:
+                        best_dest[tid] = cand
+                for t in trains:
+                    if not t["headsign"] and t["trip_id"] in best_dest:
+                        t["headsign"] = best_dest[t["trip_id"]][2]
+        finally:
+            conn.close()
 
         return trains
 
@@ -660,13 +698,13 @@ class RenfeRTCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "fetched_at": datetime.now(_TZ_MADRID),
             }
         except Exception as err:
-            raise UpdateFailed(f"Error obteniendo RT Renfe: {err}") from err
+            raise UpdateFailed(f"Error obteniendo RT Renfe: {err or type(err).__name__}") from err
 
     @staticmethod
     async def _fetch_json(session, url: str) -> dict[str, Any]:
         import aiohttp
 
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
             resp.raise_for_status()
             return await resp.json(content_type=None)
 

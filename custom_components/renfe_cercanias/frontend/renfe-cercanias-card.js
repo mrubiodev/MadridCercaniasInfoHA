@@ -36,6 +36,28 @@ function getLineBadgeStyle(lineName) {
   return `background-color: ${theme.bg}; color: ${theme.text};`;
 }
 
+function getRenfeCardEntities(hass, entities = null) {
+  const states = hass?.states || {};
+  const ids = entities || Object.keys(states);
+  const journeys = [];
+  const others = [];
+  for (const eid of ids) {
+    if (!eid.startsWith("sensor.")) continue;
+    const attrs = states[eid]?.attributes || {};
+    const isExplorer = attrs.mode === "explorer" || eid.includes("explorador");
+    const isJourney =
+      !isExplorer &&
+      (attrs.journey_name !== undefined ||
+        (attrs.stop_id !== undefined && Array.isArray(attrs.trains)));
+    if (isJourney) {
+      journeys.push(eid);
+    } else if (isExplorer || eid.includes("cercanias") || eid.includes("renfe")) {
+      others.push(eid);
+    }
+  }
+  return [...journeys, ...others];
+}
+
 class RenfeCercaniasCard extends HTMLElement {
   constructor() {
     super();
@@ -351,10 +373,14 @@ class RenfeCercaniasCard extends HTMLElement {
     }
 
     if (trains.length === 0) {
+      const emptyMsg =
+        attrs.mode === "explorer" && !attrs.stop_id
+          ? "Sin estación seleccionada en el Explorador. Selecciona un trayecto configurado o busca una estación desde el panel."
+          : "No hay trenes próximos programados o en circulación en este momento.";
       contentHtml += `
         <div class="empty-state">
           <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12,2C8,2 4,2.5 4,6V15.5A3.5,3.5 0 0,0 7.5,19L6,20.5V21H18V20.5L16.5,19A3.5,3.5 0 0,0 20,15.5V6C20,2.5 16.42,2 12,2M12,4C17,4 18,4.5 18,6V10H6V6C6,4.5 7,4 12,4M6,12H18V15.5A1.5,1.5 0 0,1 16.5,17H7.5A1.5,1.5 0 0,1 6,15.5V12M8.5,13A1.5,1.5 0 0,0 7,14.5A1.5,1.5 0 0,0 8.5,16A1.5,1.5 0 0,0 10,14.5A1.5,1.5 0 0,0 8.5,13M15.5,13A1.5,1.5 0 0,0 14,14.5A1.5,1.5 0 0,0 15.5,16A1.5,1.5 0 0,0 17,14.5A1.5,1.5 0 0,0 15.5,13Z"/></svg>
-          <div>No hay trenes próximos programados o en circulación en este momento.</div>
+          <div>${emptyMsg}</div>
         </div>
       `;
     } else {
@@ -461,7 +487,7 @@ class RenfeCercaniasCard extends HTMLElement {
   }
 
   static getStubConfig(hass, entities) {
-    const renfeSensors = entities.filter(e => e.startsWith("sensor.") && (e.includes("cercanias") || e.includes("renfe")));
+    const renfeSensors = getRenfeCardEntities(hass, entities);
     return {
       entity: renfeSensors.length > 0 ? renfeSensors[0] : "",
       name: "",
@@ -492,9 +518,7 @@ class RenfeCercaniasCardEditor extends HTMLElement {
   _render() {
     if (!this._hass) return;
 
-    const entities = Object.keys(this._hass.states).filter(
-      (eid) => eid.startsWith("sensor.") && (eid.includes("cercanias") || eid.includes("renfe"))
-    );
+    const entities = getRenfeCardEntities(this._hass);
 
     this.shadowRoot.innerHTML = `
       <style>

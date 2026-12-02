@@ -66,8 +66,14 @@ class RenfeCercaniasConfigCard extends HTMLElement {
   _getGtfsButtonState() {
     if (!this._hass) return null;
     for (const eid of Object.keys(this._hass.states)) {
-      if (eid.startsWith("button.renfe_cercanias") && eid.includes("refresh_gtfs")) {
-        return this._hass.states[eid];
+      if (!eid.startsWith("button.")) continue;
+      const st = this._hass.states[eid];
+      if (
+        st?.attributes?.gtfs_usable !== undefined ||
+        eid.includes("refrescar_gtfs") ||
+        eid.includes("refresh_gtfs")
+      ) {
+        return st;
       }
     }
     return null;
@@ -77,8 +83,17 @@ class RenfeCercaniasConfigCard extends HTMLElement {
     if (!this._hass) return [];
     const journeys = [];
     for (const eid of Object.keys(this._hass.states)) {
-      if (eid.startsWith("sensor.renfe_cercanias") && !eid.includes("explorador")) {
-        journeys.push(this._hass.states[eid]);
+      if (!eid.startsWith("sensor.")) continue;
+      const st = this._hass.states[eid];
+      const attrs = st?.attributes || {};
+      const isExplorer = attrs.mode === "explorer" || eid.includes("explorador");
+      const isJourney =
+        !isExplorer &&
+        (attrs.journey_name !== undefined ||
+          (attrs.stop_id !== undefined && Array.isArray(attrs.trains)) ||
+          eid.startsWith("sensor.renfe_cercanias"));
+      if (isJourney) {
+        journeys.push(st);
       }
     }
     return journeys;
@@ -86,7 +101,18 @@ class RenfeCercaniasConfigCard extends HTMLElement {
 
   _getExplorerState() {
     if (!this._hass) return null;
-    return this._hass.states["sensor.renfe_cercanias_explorador"] || null;
+    if (this._hass.states["sensor.renfe_cercanias_explorador_explorador"]) {
+      return this._hass.states["sensor.renfe_cercanias_explorador_explorador"];
+    }
+    if (this._hass.states["sensor.renfe_cercanias_explorador"]) {
+      return this._hass.states["sensor.renfe_cercanias_explorador"];
+    }
+    for (const eid of Object.keys(this._hass.states)) {
+      if (eid.startsWith("sensor.") && this._hass.states[eid]?.attributes?.mode === "explorer") {
+        return this._hass.states[eid];
+      }
+    }
+    return null;
   }
 
   async _handleRefreshGtfs() {
@@ -346,6 +372,7 @@ class RenfeCercaniasConfigCard extends HTMLElement {
                 <option value="C5">C5</option>
                 <option value="C7">C7</option>
                 <option value="C8">C8</option>
+                <option value="C9">C9</option>
                 <option value="C10">C10</option>
               </select>
               <button id="btn-search-explore" class="btn" ${this._isSearching ? 'disabled' : ''}>

@@ -157,12 +157,26 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
             )
         ]
 
+    async def async_added_to_hass(self) -> None:
+        """Calcula trenes iniciales al registrar el sensor si el coordinador ya tiene datos."""
+        await super().async_added_to_hass()
+        if self.coordinator.data is not None:
+            await self._async_refresh_trains()
+
     @callback
     def _handle_coordinator_update(self) -> None:
         """Dispara recalculo de proximos trenes al llegar datos RT nuevos."""
         self.hass.async_create_task(self._async_refresh_trains())
 
     async def _async_refresh_trains(self) -> None:
+        if (not self._stop_name or self._stop_name == self._stop_id) and self._stop_id:
+            stop_info = await self.hass.async_add_executor_job(
+                self._gtfs._get_stop_by_id_sync,
+                self._stop_id,
+            )
+            if stop_info and stop_info.get("name"):
+                self._stop_name = stop_info["name"]
+
         if not self._is_active_now():
             self._trains = []
             self._last_update = datetime.now(pytz.timezone(TZ_MADRID))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import voluptuous as vol
@@ -57,6 +58,26 @@ CONFIG_SCHEMA = vol.Schema(
 _LOGGER = logging.getLogger(__name__)
 
 
+def _build_versioned_card_urls(frontend_dir: str) -> list[str]:
+    """Genera URLs con hash de contenido para invalidar caché del navegador al actualizar."""
+    filenames = [
+        "renfe-cercanias-card.js",
+        "renfe-cercanias-map-card.js",
+        "renfe-cercanias-config-card.js",
+    ]
+    urls: list[str] = []
+    for filename in filenames:
+        file_path = os.path.join(frontend_dir, filename)
+        version = "1"
+        try:
+            with open(file_path, "rb") as fp:
+                version = hashlib.sha256(fp.read()).hexdigest()[:8]
+        except OSError:
+            pass
+        urls.append(f"/renfe_cercanias_frontend/{filename}?v={version}")
+    return urls
+
+
 async def _async_register_frontend(hass: HomeAssistant) -> None:
     """Registra automaticamente las tarjetas Lovelace en Home Assistant."""
     if hass.data.get(DOMAIN, {}).get("frontend_registered"):
@@ -86,11 +107,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
     except Exception as err:
         _LOGGER.debug("Ruta estatica ya registrada o no disponible: %s", err)
 
-    cards = [
-        "/renfe_cercanias_frontend/renfe-cercanias-card.js",
-        "/renfe_cercanias_frontend/renfe-cercanias-map-card.js",
-        "/renfe_cercanias_frontend/renfe-cercanias-config-card.js",
-    ]
+    cards = await hass.async_add_executor_job(_build_versioned_card_urls, frontend_dir)
 
     # 2. Inyectar en frontend global (extra_js_url)
     try:
