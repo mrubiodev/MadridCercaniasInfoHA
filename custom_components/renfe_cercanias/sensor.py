@@ -20,12 +20,14 @@ from .const import (
     CONF_ACTIVE_FROM,
     CONF_ACTIVE_TO,
     CONF_DESTINATION_ID,
+    CONF_DESTINATION_NAME,
     CONF_JOURNEY_NAME,
     CONF_LINE,
     CONF_MANAGED_BY,
     CONF_N_TRAINS,
     CONF_STOP_ID,
     CONF_STOP_NAME,
+    DEFAULT_NUCLEUS,
     DEFAULT_N_TRAINS,
     DOMAIN,
     EXPLORER_MAX_POSITIONS_ATTR,
@@ -37,11 +39,44 @@ from .const import (
     MANAGED_BY_UI,
     MANAGED_BY_YAML,
     MADRID_LINES,
+    RENFE_NUCLEI,
     SIGNAL_EXPLORER_UPDATED,
     TZ_MADRID,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _matches_nuclei_position(pos: dict[str, Any], nuclei: list[str]) -> bool:
+    """Determina si una posicion RT pertenece a alguno de los nucleos indicados."""
+    trip_id = str(pos.get("trip_id", "") or "").strip()
+    route_id = str(pos.get("route_id", "") or "").strip()
+    if trip_id or route_id:
+        return any(
+            trip_id.startswith(prefix) or route_id.startswith(prefix)
+            for prefix in nuclei
+        )
+    if DEFAULT_NUCLEUS in nuclei:
+        lat = pos.get("lat")
+        lon = pos.get("lon")
+        if lat is not None and lon is not None:
+            return 39.8 <= float(lat) <= 41.15 and -4.6 <= float(lon) <= -3.0
+    return False
+
+
+def _matches_line_label(label: str, line: str) -> bool:
+    """Comprueba si el label de un tren RT coincide con una linea (ej. C8 -> C8a/C8b, sin confundir C1 y C10)."""
+    line_upper = (line or "").strip().upper()
+    if not line_upper:
+        return True
+    prefix = (label or "").strip().upper().split("-", 1)[0]
+    if prefix == line_upper:
+        return True
+    return (
+        prefix.startswith(line_upper)
+        and len(prefix) > len(line_upper)
+        and prefix[len(line_upper):].isalpha()
+    )
 
 
 async def async_setup_entry(
@@ -64,6 +99,8 @@ async def async_setup_entry(
             "stop_name": None,
             "line": None,
             "destination": None,
+            "nucleus": DEFAULT_NUCLEUS,
+            "nuclei": [DEFAULT_NUCLEUS],
             "n_trains": 5,
             "trains": [],
             "last_error": None,
@@ -126,6 +163,8 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
 
         self._trains: list[dict[str, Any]] = []
         self._last_update: datetime | None = None
+        self._nuclei: list[str] = [DEFAULT_NUCLEUS]
+        self._nuclei_resolved = False
 
     def _is_active_now(self) -> bool:
         """Comprueba si el trayecto esta activo en su ventana horaria."""
@@ -140,22 +179,27 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
         return True
 
     def _filter_positions(self) -> list[dict[str, Any]]:
-        """Filtra posiciones RT de trenes por linea del trayecto o nucleo Madrid."""
-        positions = (self.coordinator.data or {}).get("positions", [])
+        """Filtra posiciones RT de trenes del nucleo del trayecto y opcionalmente su linea."""
+        positions = [
+            train for train in (self.coordinator.data or {}).get("positions", [])
+            if _matches_nuclei_position(train, self._nuclei)
+        ]
         if self._line:
-            prefix = f"{self._line.upper()}-"
             return [
                 train for train in positions
-                if str(train.get("label", "")).upper().startswith(prefix)
+                if _matches_line_label(str(train.get("label", "")), self._line)
             ]
 
-        return [
-            train for train in positions
-            if any(
-                str(train.get("label", "")).upper().startswith(f"{line}-")
-                for line in MADRID_LINES
-            )
-        ]
+        if self._nuclei == [DEFAULT_NUCLEUS]:
+            return [
+                train for train in positions
+                if any(
+                    _matches_line_label(str(train.get("label", "")), line)
+                    for line in MADRID_LINES
+                )
+            ]
+
+        return positions
 
     async def async_added_to_hass(self) -> None:
         """Calcula trenes iniciales al registrar el sensor si el coordinador ya tiene datos."""
@@ -199,6 +243,13 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
             )
             self._trains = []
 
+        if not self._nuclei_resolved and self._stop_id:
+            self._nuclei = await self.hass.async_add_executor_job(
+                self._gtfs.get_stop_nuclei,
+                self._stop_id,
+            )
+            self._nuclei_resolved = True
+
         self._last_update = (self.coordinator.data or {}).get(
             "fetched_at", datetime.now(pytz.timezone(TZ_MADRID))
         )
@@ -229,12 +280,15 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
         active = self._is_active_now()
         positions = self._filter_positions()
 
+        primary_nucleus = self._nuclei[0] if self._nuclei else DEFAULT_NUCLEUS
         attrs: dict[str, Any] = {
             "journey_name": self._journey_name,
             "stop_id": self._stop_id,
             "stop_name": self._stop_name,
             "destination_id": self._destination_id,
             "destination_name": self._destination_name,
+            "nucleus": primary_nucleus,
+            "nucleus_name": RENFE_NUCLEI.get(primary_nucleus, {}).get("name", "Madrid"),
             "line_filter": self._line or "todas",
             "managed_by": self._managed_by,
             "configuration_read_only": self._managed_by == MANAGED_BY_YAML,
@@ -378,15 +432,19 @@ class RenfeExplorerSensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         state = self._state_data or {}
-        positions_all = (self.coordinator.data or {}).get("positions", [])
+        active_nuclei = state.get("nuclei") or [DEFAULT_NUCLEUS]
+        primary_nucleus = active_nuclei[0]
+        positions_all = [
+            pos for pos in (self.coordinator.data or {}).get("positions", [])
+            if _matches_nuclei_position(pos, active_nuclei)
+        ]
         line = state.get("line")
 
         positions_filtered = positions_all
         if line:
-            prefix = f"{str(line).upper()}-"
             positions_filtered = [
                 pos for pos in positions_all
-                if str(pos.get("label", "")).upper().startswith(prefix)
+                if _matches_line_label(str(pos.get("label", "")), str(line))
             ]
 
         # Evita atributos masivos en Recorder: guardamos una muestra compacta.
@@ -410,6 +468,8 @@ class RenfeExplorerSensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
             "query": state.get("query", ""),
             "stop_id": state.get("stop_id"),
             "stop_name": state.get("stop_name"),
+            "nucleus": primary_nucleus,
+            "nucleus_name": RENFE_NUCLEI.get(primary_nucleus, {}).get("name", "Madrid"),
             "line_filter": line or "todas",
             "n_trains": state.get("n_trains", 5),
             "trains": state.get("trains") or [],

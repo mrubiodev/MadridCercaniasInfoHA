@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import csv
 import io
 import logging
 import os
+import re
 import sqlite3
 import unicodedata
 import zipfile
@@ -19,10 +21,12 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    DEFAULT_NUCLEUS,
     DOMAIN,
     GTFS_BATCH_SIZE,
     GTFS_MAX_AGE_SECS,
     GTFS_STATIC_URL,
+    MADRID_LINES,
     MADRID_POPULAR_STATIONS,
     RT_POSITIONS_URL,
     RT_UPDATES_URL,
@@ -56,8 +60,18 @@ class RenfeGtfsManager:
         age = datetime.now().timestamp() - os.path.getmtime(self._db_path)
         return age > GTFS_MAX_AGE_SECS
 
+    @staticmethod
+    @contextlib.contextmanager
+    def _iter_gtfs_csv(zf: zipfile.ZipFile, filename: str):
+        """Abre un CSV del zip GTFS normalizando espacios en los nombres de columna."""
+        with zf.open(filename) as f:
+            reader = csv.DictReader(line.decode("utf-8-sig") for line in f)
+            if reader.fieldnames:
+                reader.fieldnames = [name.strip() for name in reader.fieldnames]
+            yield reader
+
     def _is_db_usable(self) -> bool:
-        """Valida que la cache SQLite tenga datos minimos de paradas."""
+        """Valida que la cache SQLite tenga paradas y stop_sequence validos."""
         if not os.path.exists(self._db_path):
             return False
         try:
@@ -65,8 +79,13 @@ class RenfeGtfsManager:
             c = conn.cursor()
             c.execute("SELECT COUNT(1) FROM stops")
             count = int(c.fetchone()[0])
+            if count <= 0:
+                conn.close()
+                return False
+            c.execute("SELECT 1 FROM stop_times WHERE stop_sequence > 0 LIMIT 1")
+            has_seq = c.fetchone() is not None
             conn.close()
-            return count > 0
+            return has_seq
         except Exception:
             return False
 
@@ -164,18 +183,18 @@ class RenfeGtfsManager:
                     stop_lon REAL
                 )"""
                 )
-                with zf.open("stops.txt") as f:
-                    reader = csv.DictReader(line.decode("utf-8-sig") for line in f)
+                with self._iter_gtfs_csv(zf, "stops.txt") as reader:
                     c.executemany(
                         "INSERT OR IGNORE INTO stops VALUES (?,?,?,?)",
                         [
                             (
-                                row["stop_id"].strip(),
-                                row["stop_name"].strip(),
-                                float(row.get("stop_lat") or 0),
-                                float(row.get("stop_lon") or 0),
+                                (row.get("stop_id") or "").strip(),
+                                (row.get("stop_name") or "").strip(),
+                                float((row.get("stop_lat") or "0").strip() or 0),
+                                float((row.get("stop_lon") or "0").strip() or 0),
                             )
                             for row in reader
+                            if (row.get("stop_id") or "").strip()
                         ],
                     )
 
@@ -186,16 +205,16 @@ class RenfeGtfsManager:
                     route_short_name TEXT
                 )"""
                 )
-                with zf.open("routes.txt") as f:
-                    reader = csv.DictReader(line.decode("utf-8-sig") for line in f)
+                with self._iter_gtfs_csv(zf, "routes.txt") as reader:
                     c.executemany(
                         "INSERT OR IGNORE INTO routes VALUES (?,?)",
                         [
                             (
-                                row["route_id"].strip(),
-                                row.get("route_short_name", "").strip(),
+                                (row.get("route_id") or "").strip(),
+                                (row.get("route_short_name") or "").strip(),
                             )
                             for row in reader
+                            if (row.get("route_id") or "").strip()
                         ],
                     )
 
@@ -208,18 +227,18 @@ class RenfeGtfsManager:
                     trip_headsign TEXT
                 )"""
                 )
-                with zf.open("trips.txt") as f:
-                    reader = csv.DictReader(line.decode("utf-8-sig") for line in f)
+                with self._iter_gtfs_csv(zf, "trips.txt") as reader:
                     c.executemany(
                         "INSERT OR IGNORE INTO trips VALUES (?,?,?,?)",
                         [
                             (
-                                row["trip_id"].strip(),
-                                row["route_id"].strip(),
-                                row["service_id"].strip(),
-                                row.get("trip_headsign", "").strip(),
+                                (row.get("trip_id") or "").strip(),
+                                (row.get("route_id") or "").strip(),
+                                (row.get("service_id") or "").strip(),
+                                (row.get("trip_headsign") or "").strip(),
                             )
                             for row in reader
+                            if (row.get("trip_id") or "").strip()
                         ],
                     )
 
@@ -232,20 +251,22 @@ class RenfeGtfsManager:
                     stop_sequence INTEGER
                 )"""
                 )
-                with zf.open("stop_times.txt") as f:
-                    reader = csv.DictReader(line.decode("utf-8-sig") for line in f)
-                    # Log headers to debug field names
+                with self._iter_gtfs_csv(zf, "stop_times.txt") as reader:
                     _LOGGER.debug("stop_times.txt fields: %s", reader.fieldnames)
                     batch: list[tuple[str, str, str, int]] = []
                     for row in reader:
+                        trip_id = (row.get("trip_id") or "").strip()
+                        stop_id_val = (row.get("stop_id") or "").strip()
+                        if not trip_id or not stop_id_val:
+                            continue
                         dep = (row.get("departure_time") or row.get("arrival_time") or "").strip()
-                        seq_raw = row.get("stop_sequence") or row.get("stop_seq") or "0"
+                        seq_raw = (row.get("stop_sequence") or row.get("stop_seq") or "0").strip()
                         batch.append(
                             (
-                                row["trip_id"].strip(),
+                                trip_id,
                                 dep,
-                                row["stop_id"].strip(),
-                                int(seq_raw) if seq_raw.strip().isdigit() else 0,
+                                stop_id_val,
+                                int(seq_raw) if seq_raw.isdigit() else 0,
                             )
                         )
                         if len(batch) >= GTFS_BATCH_SIZE:
@@ -273,24 +294,24 @@ class RenfeGtfsManager:
                 )"""
                 )
                 if "calendar.txt" in names:
-                    with zf.open("calendar.txt") as f:
-                        reader = csv.DictReader(line.decode("utf-8-sig") for line in f)
+                    with self._iter_gtfs_csv(zf, "calendar.txt") as reader:
                         c.executemany(
                             "INSERT OR IGNORE INTO calendar VALUES (?,?,?,?,?,?,?,?,?,?)",
                             [
                                 (
-                                    row["service_id"].strip(),
-                                    int(row.get("monday", 0)),
-                                    int(row.get("tuesday", 0)),
-                                    int(row.get("wednesday", 0)),
-                                    int(row.get("thursday", 0)),
-                                    int(row.get("friday", 0)),
-                                    int(row.get("saturday", 0)),
-                                    int(row.get("sunday", 0)),
-                                    row.get("start_date", "").strip(),
-                                    row.get("end_date", "").strip(),
+                                    (row.get("service_id") or "").strip(),
+                                    int((row.get("monday") or "0").strip() or 0),
+                                    int((row.get("tuesday") or "0").strip() or 0),
+                                    int((row.get("wednesday") or "0").strip() or 0),
+                                    int((row.get("thursday") or "0").strip() or 0),
+                                    int((row.get("friday") or "0").strip() or 0),
+                                    int((row.get("saturday") or "0").strip() or 0),
+                                    int((row.get("sunday") or "0").strip() or 0),
+                                    (row.get("start_date") or "").strip(),
+                                    (row.get("end_date") or "").strip(),
                                 )
                                 for row in reader
+                                if (row.get("service_id") or "").strip()
                             ],
                         )
 
@@ -303,17 +324,17 @@ class RenfeGtfsManager:
                 )"""
                 )
                 if "calendar_dates.txt" in names:
-                    with zf.open("calendar_dates.txt") as f:
-                        reader = csv.DictReader(line.decode("utf-8-sig") for line in f)
+                    with self._iter_gtfs_csv(zf, "calendar_dates.txt") as reader:
                         c.executemany(
                             "INSERT INTO calendar_dates VALUES (?,?,?)",
                             [
                                 (
-                                    row["service_id"].strip(),
-                                    row["date"].strip(),
-                                    int(row["exception_type"]),
+                                    (row.get("service_id") or "").strip(),
+                                    (row.get("date") or "").strip(),
+                                    int((row.get("exception_type") or "0").strip() or 0),
                                 )
                                 for row in reader
+                                if (row.get("service_id") or "").strip()
                             ],
                         )
                 c.execute(
@@ -467,6 +488,82 @@ class RenfeGtfsManager:
             _LOGGER.exception("Error obteniendo paradas destino para %s", stop_id)
             return []
 
+    def get_stop_nuclei(self, stop_id: str) -> list[str]:
+        """Detecta los prefijos de nucleo GTFS (ej. '10' Madrid, '51' Rodalies) de una parada."""
+        if not stop_id or not os.path.exists(self._db_path):
+            return [DEFAULT_NUCLEUS]
+
+        try:
+            conn = sqlite3.connect(self._db_path)
+            c = conn.cursor()
+            c.execute(
+                """
+                SELECT DISTINCT substr(r.route_id, 1, 2) AS prefix
+                FROM stop_times st
+                JOIN trips t ON st.trip_id = t.trip_id
+                JOIN routes r ON t.route_id = r.route_id
+                WHERE st.stop_id = ?
+                ORDER BY prefix
+                """,
+                (stop_id,),
+            )
+            nuclei = [row[0] for row in c.fetchall() if row and row[0]]
+            conn.close()
+            return nuclei or [DEFAULT_NUCLEUS]
+        except Exception:
+            _LOGGER.debug("No se pudo detectar nucleo para %s", stop_id, exc_info=True)
+            return [DEFAULT_NUCLEUS]
+
+    def get_lines_for_stop(self, stop_id: str) -> list[str]:
+        """Devuelve las lineas disponibles para una parada (Madrid mantiene MADRID_LINES)."""
+        if not stop_id or not os.path.exists(self._db_path):
+            return list(MADRID_LINES)
+
+        nuclei = self.get_stop_nuclei(stop_id)
+        if nuclei == [DEFAULT_NUCLEUS]:
+            return list(MADRID_LINES)
+
+        try:
+            conn = sqlite3.connect(self._db_path)
+            c = conn.cursor()
+            c.execute(
+                """
+                SELECT DISTINCT r.route_short_name
+                FROM stop_times st
+                JOIN trips t ON st.trip_id = t.trip_id
+                JOIN routes r ON t.route_id = r.route_id
+                WHERE st.stop_id = ? AND r.route_short_name IS NOT NULL AND r.route_short_name != ''
+                """,
+                (stop_id,),
+            )
+            lines = [row[0].strip() for row in c.fetchall() if row and row[0].strip()]
+            if not lines:
+                placeholders = ",".join("?" for _ in nuclei)
+                c.execute(
+                    f"""
+                    SELECT DISTINCT route_short_name
+                    FROM routes
+                    WHERE substr(route_id, 1, 2) IN ({placeholders})
+                      AND route_short_name IS NOT NULL AND route_short_name != ''
+                    """,
+                    nuclei,
+                )
+                lines = [row[0].strip() for row in c.fetchall() if row and row[0].strip()]
+            conn.close()
+            if not lines:
+                return list(MADRID_LINES)
+
+            def _line_sort_key(name: str) -> tuple[str, int, str]:
+                m = re.match(r"^([A-Za-z]+)(\d+)(.*)$", name)
+                if m:
+                    return (m.group(1).upper(), int(m.group(2)), m.group(3).upper())
+                return (name.upper(), 9999, "")
+
+            return sorted(set(lines), key=_line_sort_key)
+        except Exception:
+            _LOGGER.debug("Error obteniendo lineas para %s", stop_id, exc_info=True)
+            return list(MADRID_LINES)
+
     async def get_next_trains(
         self,
         stop_id: str,
@@ -512,9 +609,16 @@ class RenfeGtfsManager:
             today_services = self._active_services(conn, today)
             tomorrow = today + timedelta(days=1)
             tomorrow_services = self._active_services(conn, tomorrow) if now_mad.hour >= 21 else set()
+            yesterday = today - timedelta(days=1)
+            yesterday_services = self._active_services(conn, yesterday) if now_mad.hour < 4 else set()
             c = conn.cursor()
 
-            line_filter = "AND r.route_short_name = ?" if line else ""
+            clean_line = (line or "").strip().upper()
+            line_filter = (
+                "AND (UPPER(r.route_short_name) = ? OR UPPER(r.route_short_name) GLOB ?)"
+                if clean_line
+                else ""
+            )
 
             # Optimización: Filtrar destino en la misma consulta SQL (JOIN) en vez de N+1 queries
             if destination_id:
@@ -534,8 +638,8 @@ class RenfeGtfsManager:
                 ORDER BY st.departure_time
                 """
                 params: list[Any] = [destination_id, stop_id]
-                if line:
-                    params.append(line)
+                if clean_line:
+                    params.extend([clean_line, f"{clean_line}[A-Z]*"])
             else:
                 sql = f"""
                 SELECT st.trip_id, st.departure_time,
@@ -547,8 +651,8 @@ class RenfeGtfsManager:
                 ORDER BY st.departure_time
                 """
                 params = [stop_id]
-                if line:
-                    params.append(line)
+                if clean_line:
+                    params.extend([clean_line, f"{clean_line}[A-Z]*"])
 
             c.execute(sql, params)
             rows = c.fetchall()
@@ -559,7 +663,8 @@ class RenfeGtfsManager:
                     continue
 
                 sched_secs = self._gtfs_time_to_secs(dep_time)
-                delay_secs = trip_updates.get(trip_id, {}).get(stop_id, 0)
+                trip_delays = trip_updates.get(trip_id, {})
+                delay_secs = trip_delays.get(stop_id, trip_delays.get("__trip_delay__", 0))
                 real_secs = sched_secs + delay_secs
                 diff = real_secs - now_secs
 
@@ -571,8 +676,9 @@ class RenfeGtfsManager:
                     # Tren de madrugada de mañana calculado desde noche de hoy
                     diff += 86400
                     is_valid_service = True
-                elif now_mad.hour < 4 and sched_secs >= 86400 and svc_id in today_services:
-                    # Tren GTFS codificado > 24h
+                elif now_mad.hour < 4 and sched_secs >= 86400 and svc_id in yesterday_services:
+                    # Tren GTFS codificado > 24h del servicio del dia anterior
+                    diff -= 86400
                     is_valid_service = True
 
                 if not is_valid_service:
@@ -715,7 +821,7 @@ class RenfeRTCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if not isinstance(entity, dict):
                 continue
 
-            trip_update = entity.get("trip_update") or {}
+            trip_update = entity.get("tripUpdate") or entity.get("trip_update") or {}
             if not isinstance(trip_update, dict):
                 continue
 
@@ -723,21 +829,29 @@ class RenfeRTCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if not isinstance(trip, dict):
                 continue
 
-            trip_id = trip.get("tripId", "")
+            trip_id = str(trip.get("tripId") or trip.get("trip_id") or "").strip()
             if not trip_id:
                 continue
 
             stop_delays: dict[str, int] = {}
+            trip_level_delay = trip_update.get("delay")
+            if isinstance(trip_level_delay, (int, float)):
+                stop_delays["__trip_delay__"] = int(trip_level_delay)
+
             for stop_update in trip_update.get("stopTimeUpdate") or []:
                 if not isinstance(stop_update, dict):
                     continue
 
-                stop_id = stop_update.get("stopId", "")
+                stop_id = str(stop_update.get("stopId") or stop_update.get("stop_id") or "").strip()
                 dep_or_arr = stop_update.get("departure") or stop_update.get("arrival") or {}
                 if not isinstance(dep_or_arr, dict):
                     dep_or_arr = {}
                 if stop_id:
-                    stop_delays[stop_id] = dep_or_arr.get("delay", 0)
+                    delay_val = dep_or_arr.get("delay")
+                    if isinstance(delay_val, (int, float)):
+                        stop_delays[stop_id] = int(delay_val)
+                    elif "__trip_delay__" in stop_delays:
+                        stop_delays[stop_id] = stop_delays["__trip_delay__"]
 
             if stop_delays:
                 delays[trip_id] = stop_delays

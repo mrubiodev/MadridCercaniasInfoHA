@@ -31,6 +31,24 @@ const LINE_COLORS = {
   "DEFAULT": "#6f2c91"
 };
 
+const RENFE_NUCLEI = {
+  "10": { name: "Madrid", lat: 40.4168, lon: -3.7038, zoom: 11 },
+  "20": { name: "Asturias", lat: 43.3997, lon: -5.7947, zoom: 10 },
+  "30": { name: "Sevilla", lat: 37.3891, lon: -5.9845, zoom: 11 },
+  "31": { name: "Cádiz", lat: 36.5271, lon: -6.2029, zoom: 11 },
+  "32": { name: "Málaga", lat: 36.6800, lon: -4.4800, zoom: 11 },
+  "40": { name: "Valencia", lat: 39.4699, lon: -0.3763, zoom: 10 },
+  "41": { name: "Murcia / Alicante", lat: 38.0855, lon: -0.9501, zoom: 10 },
+  "45": { name: "Cartagena", lat: 37.6208, lon: -0.8825, zoom: 12 },
+  "46": { name: "Ferrol", lat: 43.5475, lon: -8.0904, zoom: 11 },
+  "47": { name: "León", lat: 42.7423, lon: -5.4416, zoom: 10 },
+  "51": { name: "Barcelona / Rodalies", lat: 41.3874, lon: 2.1686, zoom: 10 },
+  "60": { name: "Bilbao", lat: 43.2630, lon: -2.9350, zoom: 11 },
+  "61": { name: "San Sebastián", lat: 43.2600, lon: -2.0200, zoom: 11 },
+  "62": { name: "Cantabria / Santander", lat: 43.4200, lon: -3.8500, zoom: 10 },
+  "70": { name: "Zaragoza", lat: 41.6488, lon: -0.8891, zoom: 12 }
+};
+
 const MADRID_KEY_STATIONS = [
   { name: "Atocha Cercanías", lat: 40.4065, lon: -3.6896 },
   { name: "Chamartín", lat: 40.4721, lon: -3.6824 },
@@ -154,12 +172,15 @@ class RenfeCercaniasMapCard extends HTMLElement {
     this._leafletLoaded = false;
     this._activeFilter = ""; // "" = todas
     this._showStations = true;
+    this._lastNucleus = "10";
+    this._renderedLinesKey = "";
   }
 
   setConfig(config) {
     this._config = {
       height: config.height || 440,
-      zoom: config.zoom || 11,
+      zoom: config.zoom || 0,
+      nucleus: config.nucleus || "auto",
       line_filter: config.line_filter || "",
       map_style: config.map_style || "auto",
       tile_url: config.tile_url || "",
@@ -360,9 +381,9 @@ class RenfeCercaniasMapCard extends HTMLElement {
             <span>${this._config.title || "Trenes en Vivo Madrid RT"}</span>
           </div>
           <div class="header-actions">
-            <button id="center-madrid" class="center-btn" title="Centrar mapa en Madrid">
+            <button id="center-madrid" class="center-btn" title="Centrar mapa">
               <svg style="width:14px;height:14px;fill:currentColor;" viewBox="0 0 24 24"><path d="M12,8A4,4 0 0,1 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12A4,4 0 0,1 12,8M3.05,13H1V11H3.05C3.5,6.83 6.83,3.5 11,3.05V1H13V3.05C17.17,3.5 20.5,6.83 20.95,11H23V13H20.95C20.5,17.17 17.17,20.5 13,20.95V23H11V20.95C6.83,20.5 3.5,17.17 3.05,13M12,5A7,7 0 0,0 5,12A7,7 0 0,0 12,19A7,7 0 0,0 19,12A7,7 0 0,0 12,5Z"/></svg>
-              Madrid
+              <span id="center-label">Madrid</span>
             </button>
             <span id="train-counter" class="train-badge-counter">0 trenes</span>
           </div>
@@ -388,7 +409,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
       </ha-card>
     `;
 
-    // Listeners de los filtros interactivos
+    // Listeners de los filtros interactivos (delegado para soportar cambios dinámicos de núcleo)
     const filterBar = this.shadowRoot.getElementById("filter-bar");
     if (filterBar) {
       filterBar.addEventListener("click", (e) => {
@@ -406,7 +427,9 @@ class RenfeCercaniasMapCard extends HTMLElement {
     if (centerBtn) {
       centerBtn.addEventListener("click", () => {
         if (this._map) {
-          this._map.setView([40.4168, -3.7038], this._config.zoom || 11);
+          const nuc = this._getActiveNucleus();
+          const info = RENFE_NUCLEI[nuc] || RENFE_NUCLEI["10"];
+          this._map.setView([info.lat, info.lon], this._config.zoom || info.zoom);
         }
       });
     }
@@ -437,15 +460,94 @@ class RenfeCercaniasMapCard extends HTMLElement {
     return MAP_TILE_STYLES[resolvedStyle] || MAP_TILE_STYLES.streets;
   }
 
+  _getActiveNucleus() {
+    const configured = (this._config.nucleus || "auto").trim();
+    if (configured && configured !== "auto" && RENFE_NUCLEI[configured]) {
+      return configured;
+    }
+    if (this._hass) {
+      if (this._config.entity && this._hass.states[this._config.entity]?.attributes?.nucleus) {
+        const nuc = String(this._hass.states[this._config.entity].attributes.nucleus);
+        if (RENFE_NUCLEI[nuc]) return nuc;
+      }
+      const explorerState =
+        this._hass.states["sensor.renfe_cercanias_explorador_explorador"] ||
+        this._hass.states["sensor.renfe_cercanias_explorador"] ||
+        Object.values(this._hass.states).find(
+          (s) => s.entity_id.startsWith("sensor.") && s.attributes?.mode === "explorer"
+        );
+      if (explorerState?.attributes?.stop_id && explorerState.attributes?.nucleus) {
+        const nuc = String(explorerState.attributes.nucleus);
+        if (RENFE_NUCLEI[nuc]) return nuc;
+      }
+      for (const eid of Object.keys(this._hass.states)) {
+        if (!eid.startsWith("sensor.")) continue;
+        const attrs = this._hass.states[eid]?.attributes || {};
+        if (attrs.journey_name !== undefined && attrs.nucleus && RENFE_NUCLEI[String(attrs.nucleus)]) {
+          return String(attrs.nucleus);
+        }
+      }
+    }
+    return "10";
+  }
+
+  _extractLineFromLabel(label) {
+    const clean = (label || "").trim();
+    if (clean.includes("-")) {
+      return clean.split("-")[0].toUpperCase();
+    }
+    if (clean.startsWith("C") || clean.startsWith("R")) {
+      let part = clean.substring(0, 3).trim().toUpperCase();
+      if (part.endsWith("-")) part = part.substring(0, 2);
+      return part;
+    }
+    return "C";
+  }
+
+  _syncFilterPills(nucleus, nucleusPositions) {
+    const filterBar = this.shadowRoot.getElementById("filter-bar");
+    if (!filterBar) return;
+
+    let lines;
+    if (nucleus === "10") {
+      lines = ["C1", "C2", "C3", "C4", "C5", "C7", "C8", "C9", "C10"];
+    } else {
+      const seen = new Set();
+      nucleusPositions.forEach((p) => {
+        const ln = this._extractLineFromLabel(p.label);
+        if (ln && ln !== "C") seen.add(ln);
+      });
+      lines = Array.from(seen).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    }
+
+    const key = `${nucleus}:${lines.join(",")}`;
+    if (key === this._renderedLinesKey) return;
+    this._renderedLinesKey = key;
+
+    if (this._activeFilter && !lines.includes(this._activeFilter)) {
+      this._activeFilter = "";
+    }
+
+    filterBar.innerHTML = `
+      <span class="filter-pill pill-all ${this._activeFilter === "" ? 'active' : ''}" data-line="">Todas</span>
+      ${lines.map(line => `
+        <span class="filter-pill ${this._activeFilter === line ? 'active' : ''}" 
+              style="background: ${getLineColor(line)}; ${line === 'C5' ? 'color:#222;' : ''}" 
+              data-line="${line}">${line}</span>
+      `).join('')}
+    `;
+  }
+
   _createMap() {
     const container = this.shadowRoot.getElementById("map-container");
     if (!container || this._map) return;
 
-    const defaultLat = 40.4168;
-    const defaultLon = -3.7038;
-    const zoom = this._config.zoom || 11;
+    const nucleus = this._getActiveNucleus();
+    this._lastNucleus = nucleus;
+    const nucInfo = RENFE_NUCLEI[nucleus] || RENFE_NUCLEI["10"];
+    const zoom = this._config.zoom || nucInfo.zoom;
 
-    this._map = window.L.map(container).setView([defaultLat, defaultLon], zoom);
+    this._map = window.L.map(container).setView([nucInfo.lat, nucInfo.lon], zoom);
 
     this._getTileLayerSpecs().forEach((spec) => {
       window.L.tileLayer(spec.url, spec.options).addTo(this._map);
@@ -454,7 +556,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
     this._stationsLayer = window.L.layerGroup().addTo(this._map);
     this._markersLayer = window.L.layerGroup().addTo(this._map);
 
-    if (this._config.show_stations) {
+    if (this._config.show_stations && nucleus === "10") {
       this._addStationMarkers();
     }
 
@@ -541,9 +643,37 @@ class RenfeCercaniasMapCard extends HTMLElement {
   _updateMarkers() {
     if (!this._map || !this._markersLayer || !window.L) return;
 
+    const nucleus = this._getActiveNucleus();
+    const nucInfo = RENFE_NUCLEI[nucleus] || RENFE_NUCLEI["10"];
+    if (nucleus !== this._lastNucleus) {
+      this._lastNucleus = nucleus;
+      this._map.setView([nucInfo.lat, nucInfo.lon], this._config.zoom || nucInfo.zoom);
+      if (this._stationsLayer) {
+        this._stationsLayer.clearLayers();
+        if (this._config.show_stations && nucleus === "10") {
+          this._addStationMarkers();
+        }
+      }
+    }
+
+    const centerLabel = this.shadowRoot.getElementById("center-label");
+    if (centerLabel) {
+      centerLabel.textContent = nucInfo.name;
+    }
+
     this._markersLayer.clearLayers();
 
-    const positions = this._getPositions();
+    const allPositions = this._getPositions();
+    const positions = allPositions.filter((pos) => {
+      const tid = String(pos.trip_id || "").trim();
+      const rid = String(pos.route_id || "").trim();
+      if (tid || rid) {
+        return tid.startsWith(nucleus) || rid.startsWith(nucleus);
+      }
+      return nucleus === "10";
+    });
+
+    this._syncFilterPills(nucleus, positions);
     const filterLine = (this._activeFilter || "").trim().toUpperCase();
 
     let visibleCount = 0;
@@ -554,18 +684,16 @@ class RenfeCercaniasMapCard extends HTMLElement {
       if (isNaN(lat) || isNaN(lon)) return;
 
       const label = (pos.label || "").trim();
-      let line = "";
-      if (label.includes("-")) {
-        line = label.split("-")[0].toUpperCase();
-      } else if (label.startsWith("C")) {
-        line = label.substring(0, 3).trim().toUpperCase();
-        if (line.endsWith("-")) line = line.substring(0, 2);
-      } else {
-        line = "C";
-      }
+      const line = this._extractLineFromLabel(label);
 
-      if (filterLine && !line.startsWith(filterLine)) {
-        return;
+      if (filterLine) {
+        const suffix = line.slice(filterLine.length);
+        const matchesLine =
+          line === filterLine ||
+          (line.startsWith(filterLine) && suffix.length > 0 && /^[A-Z]+$/.test(suffix));
+        if (!matchesLine) {
+          return;
+        }
       }
 
       visibleCount++;
@@ -614,7 +742,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
       if (filterLine) {
         counterEl.textContent = `${filterLine}: ${visibleCount} trenes`;
       } else {
-        counterEl.textContent = `Madrid: ${visibleCount} trenes`;
+        counterEl.textContent = `${nucInfo.name}: ${visibleCount} trenes`;
       }
     }
 
@@ -731,6 +859,14 @@ class RenfeCercaniasMapCardEditor extends HTMLElement {
         </div>
 
         <div class="form-row">
+          <label>Núcleo / Ciudad (opcional):</label>
+          <select id="nucleus">
+            <option value="auto" ${(this._config.nucleus || 'auto') === 'auto' ? 'selected' : ''}>Automático (Madrid por defecto)</option>
+            ${Object.entries(RENFE_NUCLEI).map(([code, info]) => `<option value="${code}" ${this._config.nucleus === code ? 'selected' : ''}>${info.name}</option>`).join('')}
+          </select>
+        </div>
+
+        <div class="form-row">
           <label>Línea por defecto:</label>
           <select id="line_filter">
             ${lines.map(l => `<option value="${l}" ${this._config.line_filter === l ? 'selected' : ''}>${l === "" ? "Todas las líneas (Comunidad de Madrid)" : l}</option>`).join('')}
@@ -772,6 +908,7 @@ class RenfeCercaniasMapCardEditor extends HTMLElement {
 
     this.shadowRoot.getElementById('title').addEventListener('input', (e) => this._valueChanged('title', e.target.value));
     this.shadowRoot.getElementById('entity').addEventListener('change', (e) => this._valueChanged('entity', e.target.value));
+    this.shadowRoot.getElementById('nucleus').addEventListener('change', (e) => this._valueChanged('nucleus', e.target.value));
     this.shadowRoot.getElementById('line_filter').addEventListener('change', (e) => this._valueChanged('line_filter', e.target.value));
     this.shadowRoot.getElementById('map_style').addEventListener('change', (e) => this._valueChanged('map_style', e.target.value));
     this.shadowRoot.getElementById('height').addEventListener('change', (e) => this._valueChanged('height', parseInt(e.target.value, 10)));

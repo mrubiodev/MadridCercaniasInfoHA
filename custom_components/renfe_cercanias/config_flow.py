@@ -157,6 +157,7 @@ def _journey_schema(defaults: dict[str, Any], stop_options: list[SelectOptionDic
                         for opt in LINE_OPTIONS
                     ],
                     mode=SelectSelectorMode.DROPDOWN,
+                    custom_value=True,
                 )
             ),
             vol.Optional(
@@ -525,6 +526,10 @@ class RenfeCercaniasOptionsFlow(config_entries.OptionsFlow):
 
         current_stop_id = self._data.get(CONF_STOP_ID, "")
         dest_options = [SelectOptionDict(value="__no_filter__", label="Cualquier destino (sin filtro)")]
+        line_options = [
+            SelectOptionDict(value=opt["value"], label=opt["label"])
+            for opt in LINE_OPTIONS
+        ]
         if current_stop_id:
             try:
                 destinations = await self.hass.async_add_executor_job(
@@ -532,6 +537,16 @@ class RenfeCercaniasOptionsFlow(config_entries.OptionsFlow):
                 )
                 for d in destinations:
                     dest_options.append(SelectOptionDict(value=d["stop_id"], label=d["name"]))
+            except Exception:
+                pass
+            try:
+                stop_lines = await self.hass.async_add_executor_job(
+                    gtfs.get_lines_for_stop, current_stop_id
+                )
+                if stop_lines:
+                    line_options = [SelectOptionDict(value="", label="Cualquier linea")] + [
+                        SelectOptionDict(value=ln, label=ln) for ln in stop_lines
+                    ]
             except Exception:
                 pass
 
@@ -606,11 +621,9 @@ class RenfeCercaniasOptionsFlow(config_entries.OptionsFlow):
                     default=self._data.get(CONF_LINE, ""),
                 ): SelectSelector(
                     SelectSelectorConfig(
-                        options=[
-                            SelectOptionDict(value=opt["value"], label=opt["label"])
-                            for opt in LINE_OPTIONS
-                        ],
+                        options=line_options,
                         mode=SelectSelectorMode.DROPDOWN,
+                        custom_value=True,
                     )
                 ),
                 vol.Optional(
@@ -800,7 +813,7 @@ class RenfeCercaniasOptionsFlow(config_entries.OptionsFlow):
         )
 
         current_dest_id = self._data.get(CONF_DESTINATION_ID) or "__no_filter__"
-        if not any(opt.value == current_dest_id for opt in dest_options):
+        if not any(opt["value"] == current_dest_id for opt in dest_options):
             current_dest_id = "__no_filter__"
 
         return self.async_show_form(

@@ -166,11 +166,32 @@ class RenfeLineSelect(_RenfeBaseSelect):
         self._attr_name = "Línea"
         self._attr_options = [ANY_LINE_LABEL] + list(MADRID_LINES)
 
+    async def async_added_to_hass(self) -> None:
+        """Carga las lineas disponibles para la estacion/nucleo configurados."""
+        await super().async_added_to_hass()
+        stop_id = str(self.current_config.get(CONF_STOP_ID, "")).strip()
+        if stop_id:
+            try:
+                lines = await self.hass.async_add_executor_job(
+                    self._gtfs.get_lines_for_stop, stop_id
+                )
+            except Exception:
+                lines = list(MADRID_LINES)
+            if lines:
+                self._attr_options = [ANY_LINE_LABEL] + lines
+
     @property
     def current_option(self) -> str | None:
         """Devuelve la linea activa del trayecto."""
-        line = (self.current_config.get(CONF_LINE, "") or "").strip().upper()
-        if line and line in MADRID_LINES:
+        line = (self.current_config.get(CONF_LINE, "") or "").strip()
+        if line:
+            match = next(
+                (opt for opt in self._attr_options if opt.upper() == line.upper()),
+                None,
+            )
+            if match:
+                return match
+            self._attr_options.append(line)
             return line
         return ANY_LINE_LABEL
 

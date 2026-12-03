@@ -35,6 +35,26 @@ SERVICE_CLEAR_EXPLORER = "clear_explorer"
 SIGNAL_EXPLORER_UPDATED = "renfe_cercanias_explorer_updated"
 EXPLORER_MAX_POSITIONS_ATTR = 250
 
+# Nucleos Renfe Cercanias (Madrid por defecto)
+DEFAULT_NUCLEUS = "10"
+RENFE_NUCLEI = {
+    "10": {"name": "Madrid", "lat": 40.4168, "lon": -3.7038, "zoom": 11},
+    "20": {"name": "Asturias", "lat": 43.3997, "lon": -5.7947, "zoom": 10},
+    "30": {"name": "Sevilla", "lat": 37.3891, "lon": -5.9845, "zoom": 11},
+    "31": {"name": "Cádiz", "lat": 36.5271, "lon": -6.2029, "zoom": 11},
+    "32": {"name": "Málaga", "lat": 36.6800, "lon": -4.4800, "zoom": 11},
+    "40": {"name": "Valencia", "lat": 39.4699, "lon": -0.3763, "zoom": 10},
+    "41": {"name": "Murcia / Alicante", "lat": 38.0855, "lon": -0.9501, "zoom": 10},
+    "45": {"name": "Cartagena", "lat": 37.6208, "lon": -0.8825, "zoom": 12},
+    "46": {"name": "Ferrol", "lat": 43.5475, "lon": -8.0904, "zoom": 11},
+    "47": {"name": "León", "lat": 42.7423, "lon": -5.4416, "zoom": 10},
+    "51": {"name": "Barcelona / Rodalies", "lat": 41.3874, "lon": 2.1686, "zoom": 10},
+    "60": {"name": "Bilbao", "lat": 43.2630, "lon": -2.9350, "zoom": 11},
+    "61": {"name": "San Sebastián", "lat": 43.2600, "lon": -2.0200, "zoom": 11},
+    "62": {"name": "Cantabria / Santander", "lat": 43.4200, "lon": -3.8500, "zoom": 10},
+    "70": {"name": "Zaragoza", "lat": 41.6488, "lon": -0.8891, "zoom": 12},
+}
+
 # Lineas del nucleo Madrid
 MADRID_LINES = ["C1", "C2", "C3", "C4", "C5", "C7", "C8", "C9", "C10"]
 LINE_OPTIONS = [{"value": "", "label": "Cualquier linea"}] + [
@@ -45,10 +65,10 @@ LINE_OPTIONS = [{"value": "", "label": "Cualquier linea"}] + [
 MADRID_POPULAR_STATIONS = [
     {"stop_id": "18000", "name": "Madrid - Atocha Cercanías"},
     {"stop_id": "17000", "name": "Madrid - Chamartín"},
-    {"stop_id": "18001", "name": "Madrid - Nuevos Ministerios"},
-    {"stop_id": "18003", "name": "Madrid - Sol"},
-    {"stop_id": "18005", "name": "Madrid - Méndez Álvaro"},
-    {"stop_id": "18004", "name": "Madrid - Recoletos"},
+    {"stop_id": "18001", "name": "Madrid - Recoletos"},
+    {"stop_id": "18101", "name": "Madrid - Sol"},
+    {"stop_id": "18003", "name": "Méndez Álvaro P.V."},
+    {"stop_id": "18005", "name": "Pirámides"},
     {"stop_id": "98305", "name": "Madrid - Príncipe Pío"},
     {"stop_id": "10001", "name": "Aeropuerto T4"},
     {"stop_id": "18002", "name": "Alcalá de Henares"},

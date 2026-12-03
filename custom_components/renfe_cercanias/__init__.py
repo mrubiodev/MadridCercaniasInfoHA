@@ -21,6 +21,7 @@ from .const import (
     CONF_N_TRAINS,
     CONF_STOP_ID,
     CONF_STOP_NAME,
+    DEFAULT_NUCLEUS,
     DEFAULT_N_TRAINS,
     DOMAIN,
     KEY_COORDINATOR,
@@ -230,6 +231,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "stop_name": None,
                 "destination": destination_id or None,
                 "line": line or None,
+                "nucleus": DEFAULT_NUCLEUS,
+                "nuclei": [DEFAULT_NUCLEUS],
                 "n_trains": n_trains,
                 "trains": [],
                 "last_error": None,
@@ -254,6 +257,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 if stop_result:
                     state["stop_id"] = stop_result.get("stop_id")
                     state["stop_name"] = stop_result.get("name")
+                    nuclei = await hass.async_add_executor_job(
+                        gtfs.get_stop_nuclei,
+                        state["stop_id"],
+                    )
+                    state["nuclei"] = nuclei
+                    state["nucleus"] = nuclei[0] if nuclei else DEFAULT_NUCLEUS
                     trip_updates = (coordinator.data or {}).get("trip_updates", {})
                     state["trains"] = await gtfs.get_next_trains(
                         state["stop_id"],
@@ -285,6 +294,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "stop_id": None,
                 "stop_name": None,
                 "line": None,
+                "nucleus": DEFAULT_NUCLEUS,
+                "nuclei": [DEFAULT_NUCLEUS],
                 "n_trains": 5,
                 "trains": [],
                 "last_error": None,
