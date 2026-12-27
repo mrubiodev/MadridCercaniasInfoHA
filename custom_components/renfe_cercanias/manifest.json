@@ -1,17 +1,24 @@
 {
   "domain": "renfe_cercanias",
   "name": "Renfe Cercanías Madrid",
+  "categories": [
+    "vehicles_transport.public_transport"
+  ],
   "codeowners": [
     "@mrubiodev"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/mrubiodev/MadridCercaniasInfoHA",
-  "issue_tracker": "https://github.com/mrubiodev/MadridCercaniasInfoHA/issues",
-  "integration_type": "hub",
-  "iot_class": "cloud_polling",
-  "requirements": [
-    "requests>=2.31.0",
-    "pytz>=2024.1"
+  "connectivity": [
+    "cloud"
   ],
-  "version": "1.2.0"
+  "dependencies": [
+    "frontend",
+    "http"
+  ],
+  "documentation": "https://github.com/mrubiodev/MadridCercaniasInfoHA",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/mrubiodev/MadridCercaniasInfoHA/issues",
+  "requirements": [],
+  "version": "26.12.270"
 }

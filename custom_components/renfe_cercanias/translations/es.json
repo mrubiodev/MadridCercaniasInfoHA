@@ -12,6 +12,14 @@
           "n_trains": "Numero de trenes a mostrar",
           "active_from": "Activo desde (HH:MM, vacio = siempre)",
           "active_to": "Activo hasta (HH:MM, vacio = siempre)"
+        },
+        "data_description": {
+          "journey_name": "Nombre del trayecto (ej: Manana C5)",
+          "stop_id": "Estación de origen (escribe para buscar o selecciona)",
+          "line": "Linea (vacío para cualquiera)",
+          "n_trains": "Numero de trenes a mostrar",
+          "active_from": "Activo desde (HH:MM, vacio = siempre)",
+          "active_to": "Activo hasta (HH:MM, vacio = siempre)"
         }
       },
       "stop_search": {
@@ -19,12 +27,18 @@
         "description": "Escribe parte del nombre o el ID de la estacion. Si no hay resultados, puedes usar el ID manual. {all_hint}",
         "data": {
           "stop_query": "Nombre o ID de la estacion"
+        },
+        "data_description": {
+          "stop_query": "Nombre o ID de la estacion"
         }
       },
       "stop_select": {
         "title": "Selecciona la estacion",
         "description": "Se encontraron {results_count} resultados.",
         "data": {
+          "stop_id": "Estacion"
+        },
+        "data_description": {
           "stop_id": "Estacion"
         }
       },
@@ -34,12 +48,19 @@
         "data": {
           "change_stop": "Cambiar estacion",
           "confirm_create": "Crear sensor con esta configuracion"
+        },
+        "data_description": {
+          "change_stop": "Cambiar estacion",
+          "confirm_create": "Crear sensor con esta configuracion"
         }
       },
       "destination_select": {
         "title": "Selecciona el destino (dirección)",
         "description": "Estación de origen: {stop_name}\nSe encontraron {destinations_count} destinos posibles. Selecciona la estación de destino o hacia dónde viajas para filtrar únicamente los trenes en esa dirección:",
         "data": {
+          "destination_id": "Estación de destino"
+        },
+        "data_description": {
           "destination_id": "Estación de destino"
         }
       }
@@ -50,7 +71,9 @@
       "stop_id_not_found": "El ID de estacion no se encuentra en la BD de Renfe. Revisa el ID o busca por nombre.",
       "gtfs_error": "No se pudieron cargar los datos de estaciones de Renfe. Revisa conexion e intenta de nuevo.",
       "invalid_time": "Formato invalido, usa HH:MM (ej: 07:30)",
-      "preview_error": "No se pudo generar la previsualizacion. Revisa la configuracion e intentalo de nuevo."
+      "preview_error": "No se pudo generar la previsualizacion. Revisa la configuracion e intentalo de nuevo.",
+      "invalid_station": "Selecciona una estación válida",
+      "cannot_connect": "No se pudo consultar el catálogo de Renfe"
     },
     "abort": {
       "already_configured": "Este trayecto ya esta configurado",
@@ -73,6 +96,15 @@
           "n_trains": "Numero de trenes",
           "active_from": "Activo desde (HH:MM)",
           "active_to": "Activo hasta (HH:MM)"
+        },
+        "data_description": {
+          "journey_name": "Nombre del trayecto",
+          "stop_id": "Estación de origen (escribe para buscar o selecciona)",
+          "destination_id": "Estación de destino (dirección)",
+          "line": "Linea",
+          "n_trains": "Numero de trenes",
+          "active_from": "Activo desde (HH:MM)",
+          "active_to": "Activo hasta (HH:MM)"
         }
       },
       "stop_search": {
@@ -80,11 +112,17 @@
         "description": "{all_hint}",
         "data": {
           "stop_query": "Nombre o ID de la estacion"
+        },
+        "data_description": {
+          "stop_query": "Nombre o ID de la estacion"
         }
       },
       "stop_select": {
         "title": "Selecciona la estacion",
         "data": {
+          "stop_id": "Estacion"
+        },
+        "data_description": {
           "stop_id": "Estacion"
         }
       },
@@ -93,6 +131,9 @@
         "description": "Estación de origen: {stop_name}\nSelecciona el nuevo destino para filtrar los trenes en esa dirección:",
         "data": {
           "destination_id": "Estación de destino"
+        },
+        "data_description": {
+          "destination_id": "Estación de destino"
         }
       }
     },
@@ -100,7 +141,85 @@
       "query_too_short": "Introduce al menos 2 caracteres",
       "no_results": "No se encontraron estaciones con ese nombre o ID",
       "gtfs_error": "No se pudieron cargar los datos de estaciones de Renfe. Revisa conexion e intenta de nuevo.",
-      "invalid_time": "Formato invalido, usa HH:MM (ej: 07:30)"
+      "invalid_time": "Formato invalido, usa HH:MM (ej: 07:30)",
+      "stop_id_not_found": "El ID de estacion no se encuentra en la BD de Renfe. Revisa el ID o busca por nombre.",
+      "invalid_station": "Selecciona una estación válida"
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "Carga al menos un trayecto primero."
+    },
+    "refresh_failed": {
+      "message": "No se pudo actualizar el catálogo de Renfe."
+    },
+    "invalid_station": {
+      "message": "Selecciona una estación válida."
+    },
+    "yaml_managed": {
+      "message": "Este trayecto esta gestionado desde configuration.yaml y es de solo lectura en la interfaz."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "journey": {
+        "name": "Próximo tren"
+      },
+      "explorer": {
+        "name": "Explorador"
+      }
+    },
+    "button": {
+      "refresh_gtfs": {
+        "name": "Refrescar GTFS"
+      }
+    },
+    "select": {
+      "station": {
+        "name": "Estación de origen"
+      },
+      "line": {
+        "name": "Línea"
+      },
+      "destination": {
+        "name": "Destino"
+      }
+    }
+  },
+  "services": {
+    "refresh_gtfs": {
+      "name": "Refrescar GTFS estatico",
+      "description": "Fuerza la descarga y reconstruccion de la cache GTFS de Renfe Cercanias."
+    },
+    "explore": {
+      "name": "Explorador temporal",
+      "description": "Consulta una estacion o linea temporal sin crear un nuevo trayecto fijo.",
+      "fields": {
+        "query": {
+          "name": "Texto de busqueda",
+          "description": "Nombre parcial de estacion de origen (si no se indica stop_id)."
+        },
+        "stop_id": {
+          "name": "ID de estacion origen",
+          "description": "ID exacto GTFS de la estacion de origen. Tiene prioridad sobre query."
+        },
+        "destination_id": {
+          "name": "ID de estacion destino",
+          "description": "ID exacto GTFS de la estacion destino para filtrar direccion."
+        },
+        "line": {
+          "name": "Linea",
+          "description": "Filtro opcional de linea (por ejemplo C5)."
+        },
+        "n_trains": {
+          "name": "Numero de trenes",
+          "description": "Numero de salidas proximas a calcular."
+        }
+      }
+    },
+    "clear_explorer": {
+      "name": "Limpiar explorador",
+      "description": "Limpia el ultimo resultado temporal del modo explorador."
     }
   }
 }

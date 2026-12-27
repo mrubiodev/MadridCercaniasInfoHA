@@ -1,8 +1,12 @@
 # 🚆 Renfe Cercanías Madrid para Home Assistant
 
+> **Versión candidata 26.12.027** (manifest 26.12.270). Desde HA 2026.11 utiliza Marketplace integrado; el HACS anterior es la vía histórica para instalaciones anteriores. El repositorio se puede añadir como integración personalizada si aún no figura en catálogo. Esta revisión prepara la validación oficial, no supone inclusión/aceptación. Compatibilidad mínima declarada 2026.3 (marca local y APIs modernas); objetivo de CI 2026.12.3. La versión 1.2.0 histórica permanece en el historial Git.
+
+Consulta [CHANGELOG](../../CHANGELOG.md). Las tarjetas se sirven con APIs públicas de HA; recursos Lovelace que ya existan no se modifican. Si hace falta registrarlas explícitamente, usa `/renfe_cercanias_frontend/renfe-cercanias-card.js`, `/renfe_cercanias_frontend/renfe-cercanias-config-card.js` y `/renfe_cercanias_frontend/renfe-cercanias-map-card.js` como módulos JS.
+
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/default)
 [![version](https://img.shields.io/badge/version-1.2.0-blue.svg)](manifest.json)
-[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2024.1+-brightgreen.svg)](https://www.home-assistant.io/)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.3+-brightgreen.svg)](https://www.home-assistant.io/)
 
 Integración personalizada para **Home Assistant** que monitoriza en **tiempo real** los trenes de **Renfe Cercanías Madrid**.
 
@@ -24,6 +28,16 @@ Combina el catálogo oficial de horarios estáticos GTFS con los feeds en tiempo
 ---
 
 ## 📦 Instalación
+
+### Marketplace (Home Assistant 2026.11 o posterior)
+
+1. Abre Marketplace en Home Assistant. Si esta integración no aparece en el catálogo, añade el repositorio `https://github.com/mrubiodev/MadridCercaniasInfoHA` como integración personalizada siguiendo la [guía de Marketplace](https://contributors.home-assistant.io/marketplace/).
+2. Instala la versión publicada que corresponda a tu Home Assistant. Esta rama es candidata; no es una release publicada.
+3. Abre Ajustes → Dispositivos y servicios → Añadir integración → Renfe Cercanías Madrid. Configura origen, destino y trayecto.
+4. Para actualizar una versión ya cargada, Marketplace indicará el reinicio necesario.
+
+En HA 2026.3–2026.10, HACS/manual son vías históricas; no instales HACS legacy en una versión que ya incorpora Marketplace.
+
 
 ### Método 1: Manual
 1. Copia la carpeta `renfe_cercanias` dentro del directorio `custom_components/` de tu instalación de Home Assistant:

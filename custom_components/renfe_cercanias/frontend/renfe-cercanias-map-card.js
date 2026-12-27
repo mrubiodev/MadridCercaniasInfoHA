@@ -1,3 +1,7 @@
+
+function escapeRenfeMap(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"})[char]);
+}
 /**
  * Renfe Cercanías Map Card para Home Assistant
  * Mapa interactivo en tiempo real con las posiciones GPS de los trenes de Renfe Cercanías.
@@ -155,7 +159,8 @@ function loadLeaflet(callback) {
   const script = document.createElement("script");
   script.id = "leaflet-js";
   script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-  script.crossOrigin = "";
+  script.integrity = "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=";
+  script.crossOrigin = "anonymous";
   script.onload = () => callback();
   document.head.appendChild(script);
 }
@@ -208,12 +213,12 @@ class RenfeCercaniasMapCard extends HTMLElement {
 
   _initCard() {
     this._leafletLoaded = true;
-    const height = this._config.height || 440;
+    const height = Math.min(900, Math.max(250, Number(this._config.height) || 440));
     const lines = ["C1", "C2", "C3", "C4", "C5", "C7", "C8", "C9", "C10"];
 
     this.shadowRoot.innerHTML = `
+      <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
       <style>
-        @import url("https://unpkg.com/leaflet@1.9.4/dist/leaflet.css");
         :host {
           display: block;
         }
@@ -378,7 +383,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
             <svg style="width:20px;height:20px;fill:#6f2c91;" viewBox="0 0 24 24">
               <path d="M12,2C8,2 4,2.5 4,6V15.5A3.5,3.5 0 0,0 7.5,19L6,20.5V21H18V20.5L16.5,19A3.5,3.5 0 0,0 20,15.5V6C20,2.5 16.42,2 12,2M12,4C17,4 18,4.5 18,6V10H6V6C6,4.5 7,4 12,4M6,12H18V15.5A1.5,1.5 0 0,1 16.5,17H7.5A1.5,1.5 0 0,1 6,15.5V12M8.5,13A1.5,1.5 0 0,0 7,14.5A1.5,1.5 0 0,0 8.5,16A1.5,1.5 0 0,0 10,14.5A1.5,1.5 0 0,0 8.5,13M15.5,13A1.5,1.5 0 0,0 14,14.5A1.5,1.5 0 0,0 15.5,16A1.5,1.5 0 0,0 17,14.5A1.5,1.5 0 0,0 15.5,13Z"/>
             </svg>
-            <span>${this._config.title || "Trenes en Vivo Madrid RT"}</span>
+            <span>${escapeRenfeMap(this._config.title || "Trenes en Vivo Madrid RT")}</span>
           </div>
           <div class="header-actions">
             <button id="center-madrid" class="center-btn" title="Centrar mapa">
@@ -395,7 +400,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
             ${lines.map(line => `
               <span class="filter-pill ${this._activeFilter === line ? 'active' : ''}" 
                     style="background: ${getLineColor(line)}; ${line === 'C5' ? 'color:#222;' : ''}" 
-                    data-line="${line}">${line}</span>
+                    data-line="${escapeRenfeMap(line)}">${escapeRenfeMap(line)}</span>
             `).join('')}
           </div>
         ` : ''}
@@ -445,7 +450,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
         {
           url: this._config.tile_url,
           options: {
-            attribution: this._config.tile_attribution || "",
+            attribution: escapeRenfeMap(this._config.tile_attribution || ""),
             maxZoom: 19,
           },
         },
@@ -533,7 +538,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
       ${lines.map(line => `
         <span class="filter-pill ${this._activeFilter === line ? 'active' : ''}" 
               style="background: ${getLineColor(line)}; ${line === 'C5' ? 'color:#222;' : ''}" 
-              data-line="${line}">${line}</span>
+              data-line="${escapeRenfeMap(line)}">${escapeRenfeMap(line)}</span>
       `).join('')}
     `;
   }
@@ -574,13 +579,13 @@ class RenfeCercaniasMapCard extends HTMLElement {
     MADRID_KEY_STATIONS.forEach(st => {
       const icon = window.L.divIcon({
         className: 'station-dot-div',
-        html: `<div class="station-dot-icon" title="${st.name}"></div>`,
+        html: `<div class="station-dot-icon" title="${escapeRenfeMap(st.name)}"></div>`,
         iconSize: [10, 10],
         iconAnchor: [5, 5]
       });
 
       const marker = window.L.marker([st.lat, st.lon], { icon });
-      marker.bindTooltip(`<b>${st.name}</b>`, { direction: 'top', offset: [0, -5] });
+      marker.bindTooltip(`<b>${escapeRenfeMap(st.name)}</b>`, { direction: 'top', offset: [0, -5] });
       this._stationsLayer.addLayer(marker);
     });
   }
@@ -707,7 +712,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
       const isC5 = line.startsWith("C5");
       const iconHtml = `
         <div class="train-marker-icon ${isC5 ? 'c5-badge' : ''}" style="background-color: ${color}; width: 28px; height: 28px;">
-          ${line}
+          ${escapeRenfeMap(line)}
         </div>
       `;
 
@@ -722,13 +727,13 @@ class RenfeCercaniasMapCard extends HTMLElement {
       const popupContent = `
         <div style="font-family: system-ui, -apple-system, sans-serif; min-width: 170px; font-size: 0.85rem; line-height: 1.45;">
           <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;border-bottom:1px solid #eee;padding-bottom:4px;">
-            <span style="background:${color};color:${isC5 ? '#222' : 'white'};padding:2px 7px;border-radius:4px;font-weight:bold;font-size:0.75rem;">${line}</span>
-            <strong style="font-size:0.95rem;">${label || 'Tren Cercanías'}</strong>
+            <span style="background:${color};color:${isC5 ? '#222' : 'white'};padding:2px 7px;border-radius:4px;font-weight:bold;font-size:0.75rem;">${escapeRenfeMap(line)}</span>
+            <strong style="font-size:0.95rem;">${escapeRenfeMap(label || 'Tren Cercanías')}</strong>
           </div>
-          <div><strong>Velocidad:</strong> ${speed}</div>
+          <div><strong>Velocidad:</strong> ${escapeRenfeMap(speed)}</div>
           <div><strong>Estado:</strong> ${statusDesc}</div>
-          ${pos.stop_id ? `<div><strong>Parada ID:</strong> ${pos.stop_id}</div>` : ''}
-          ${pos.trip_id ? `<div style="color:#777;font-size:0.75rem;margin-top:4px;">Viaje: ${pos.trip_id}</div>` : ''}
+          ${pos.stop_id ? `<div><strong>Parada ID:</strong> ${escapeRenfeMap(pos.stop_id)}</div>` : ''}
+          ${pos.trip_id ? `<div style="color:#777;font-size:0.75rem;margin-top:4px;">Viaje: ${escapeRenfeMap(pos.trip_id)}</div>` : ''}
         </div>
       `;
 
@@ -847,14 +852,14 @@ class RenfeCercaniasMapCardEditor extends HTMLElement {
       <div class="editor-container">
         <div class="form-row">
           <label>Título de la tarjeta:</label>
-          <input type="text" id="title" value="${this._config.title || 'Trenes en Vivo Madrid RT'}">
+          <input type="text" id="title" value="${escapeRenfeMap(this._config.title || 'Trenes en Vivo Madrid RT')}">
         </div>
 
         <div class="form-row">
           <label>Entidad con datos de posiciones (Explorador o Sensor):</label>
           <select id="entity">
             <option value="">-- Detección automática de toda la red --</option>
-            ${entities.map(e => `<option value="${e}" ${this._config.entity === e ? 'selected' : ''}>${this._hass.states[e].attributes.friendly_name || e}</option>`).join('')}
+            ${entities.map(e => `<option value="${escapeRenfeMap(e)}" ${this._config.entity === e ? 'selected' : ''}>${escapeRenfeMap(this._hass.states[e].attributes.friendly_name || e)}</option>`).join('')}
           </select>
         </div>
 
@@ -869,7 +874,7 @@ class RenfeCercaniasMapCardEditor extends HTMLElement {
         <div class="form-row">
           <label>Línea por defecto:</label>
           <select id="line_filter">
-            ${lines.map(l => `<option value="${l}" ${this._config.line_filter === l ? 'selected' : ''}>${l === "" ? "Todas las líneas (Comunidad de Madrid)" : l}</option>`).join('')}
+            ${lines.map(l => `<option value="${escapeRenfeMap(l)}" ${this._config.line_filter === l ? 'selected' : ''}>${escapeRenfeMap(l === "" ? "Todas las líneas (Comunidad de Madrid)" : l)}</option>`).join('')}
           </select>
         </div>
 
@@ -886,12 +891,12 @@ class RenfeCercaniasMapCardEditor extends HTMLElement {
 
         <div class="form-row">
           <label>Altura del mapa (píxeles):</label>
-          <input type="number" id="height" min="250" max="900" step="20" value="${this._config.height || 440}">
+          <input type="number" id="height" min="250" max="900" step="20" value="${escapeRenfeMap(this._config.height || 440)}">
         </div>
 
         <div class="form-row">
           <label>Zoom inicial:</label>
-          <input type="number" id="zoom" min="9" max="16" value="${this._config.zoom || 11}">
+          <input type="number" id="zoom" min="9" max="16" value="${escapeRenfeMap(this._config.zoom || 11)}">
         </div>
 
         <div class="checkbox-row">
@@ -930,8 +935,8 @@ class RenfeCercaniasMapCardEditor extends HTMLElement {
 }
 
 if (!customElements.get("renfe-cercanias-map-card")) {
-  customElements.define("renfe-cercanias-map-card", RenfeCercaniasMapCard);
+  if (!customElements.get("renfe-cercanias-map-card")) customElements.define("renfe-cercanias-map-card", RenfeCercaniasMapCard);
 }
 if (!customElements.get("renfe-cercanias-map-card-editor")) {
-  customElements.define("renfe-cercanias-map-card-editor", RenfeCercaniasMapCardEditor);
+  if (!customElements.get("renfe-cercanias-map-card-editor")) customElements.define("renfe-cercanias-map-card-editor", RenfeCercaniasMapCardEditor);
 }

@@ -1,6 +1,8 @@
 """Constantes de la integracion Renfe Cercanias."""
 
 DOMAIN = "renfe_cercanias"
+RELEASE_VERSION = "26.12.027"
+VERSION = "26.12.270"
 CONF_JOURNEYS = "journeys"
 CONF_MANAGED_BY = "managed_by"
 MANAGED_BY_UI = "ui"

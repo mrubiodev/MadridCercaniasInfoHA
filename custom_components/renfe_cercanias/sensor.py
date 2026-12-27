@@ -6,13 +6,16 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-import pytz
+from zoneinfo import ZoneInfo
+from datetime import timezone
+import asyncio
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.config_entries import SOURCE_IMPORT
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceEntryType
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -45,6 +48,7 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_TZ_MADRID = ZoneInfo(TZ_MADRID)
 
 
 def _matches_nuclei_position(pos: dict[str, Any], nuclei: list[str]) -> bool:
@@ -85,8 +89,8 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Crea la entidad sensor para un trayecto configurado."""
-    coordinator = hass.data[DOMAIN][KEY_COORDINATOR]
-    gtfs = hass.data[DOMAIN][KEY_GTFS]
+    coordinator = entry.runtime_data.coordinator
+    gtfs = entry.runtime_data.gtfs
     entities: list[SensorEntity] = [RenfeJourneySensor(hass, coordinator, gtfs, entry)]
 
     hass.data[DOMAIN].setdefault(KEY_EXPLORER_ENTITY_CREATED, False)
@@ -151,27 +155,30 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
         )
 
         self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}"
-        self._attr_name = self._journey_name
+        self._attr_name = None  # The device already carries the user-defined journey name.
 
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
             name=self._journey_name,
             manufacturer="Renfe",
             model=f"Cercanias {self._line or 'Madrid'}",
-            entry_type="service",
+            entry_type=DeviceEntryType.SERVICE,
         )
 
         self._trains: list[dict[str, Any]] = []
         self._last_update: datetime | None = None
         self._nuclei: list[str] = [DEFAULT_NUCLEUS]
         self._nuclei_resolved = False
+        self._refresh_task: asyncio.Task | None = None
 
     def _is_active_now(self) -> bool:
         """Comprueba si el trayecto esta activo en su ventana horaria."""
         if not self._active_from and not self._active_to:
             return True
 
-        now_str = datetime.now(pytz.timezone(TZ_MADRID)).strftime("%H:%M")
+        now_str = datetime.now(_TZ_MADRID).strftime("%H:%M")
+        if self._active_from and self._active_to and self._active_from > self._active_to:
+            return now_str >= self._active_from or now_str <= self._active_to
         if self._active_from and now_str < self._active_from:
             return False
         if self._active_to and now_str > self._active_to:
@@ -210,7 +217,14 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
     @callback
     def _handle_coordinator_update(self) -> None:
         """Dispara recalculo de proximos trenes al llegar datos RT nuevos."""
-        self.hass.async_create_task(self._async_refresh_trains())
+        if self._refresh_task is None or self._refresh_task.done():
+            self._refresh_task = self.hass.async_create_task(self._async_refresh_trains())
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._refresh_task and not self._refresh_task.done():
+            self._refresh_task.cancel()
+            await asyncio.gather(self._refresh_task, return_exceptions=True)
+        await super().async_will_remove_from_hass()
 
     async def _async_refresh_trains(self) -> None:
         if (not self._stop_name or self._stop_name == self._stop_id) and self._stop_id:
@@ -223,7 +237,7 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
 
         if not self._is_active_now():
             self._trains = []
-            self._last_update = datetime.now(pytz.timezone(TZ_MADRID))
+            self._last_update = datetime.now(_TZ_MADRID)
             self.async_write_ha_state()
             return
 
@@ -251,7 +265,7 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
             self._nuclei_resolved = True
 
         self._last_update = (self.coordinator.data or {}).get(
-            "fetched_at", datetime.now(pytz.timezone(TZ_MADRID))
+            "fetched_at", datetime.now(_TZ_MADRID)
         )
         self.async_write_ha_state()
 
@@ -321,8 +335,8 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
             else:
                 attrs["next_delay_text"] = "En hora"
 
-            now_mad = datetime.now(pytz.timezone(TZ_MADRID))
-            dep_dt = now_mad + timedelta(minutes=diff_min)
+            now_mad = datetime.now(_TZ_MADRID)
+            dep_dt = (now_mad.astimezone(timezone.utc) + timedelta(minutes=diff_min)).astimezone(_TZ_MADRID)
             attrs["next_departure_time"] = dep_dt.isoformat()
 
             attrs["next_train_summary"] = (
@@ -359,14 +373,15 @@ class RenfeExplorerSensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
         self.hass = hass
         self._gtfs = gtfs
         self._attr_unique_id = f"{DOMAIN}_explorer"
-        self._attr_name = "Explorador"
+        self._attr_translation_key = "explorer"
         self._state_data: dict[str, Any] = hass.data[DOMAIN].get(KEY_EXPLORER, {})
+        self._refresh_task: asyncio.Task | None = None
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, "explorer")},
             name="Renfe Cercanias Explorador",
             manufacturer="Renfe",
             model="Cercanias Explorer",
-            entry_type="service",
+            entry_type=DeviceEntryType.SERVICE,
         )
 
     async def async_added_to_hass(self) -> None:
@@ -390,9 +405,16 @@ class RenfeExplorerSensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
         """Refresca trenes explorados con cada ciclo RT si hay parada seleccionada."""
         stop_id = (self._state_data or {}).get("stop_id")
         if stop_id:
-            self.hass.async_create_task(self._async_refresh_trains())
+            if self._refresh_task is None or self._refresh_task.done():
+                self._refresh_task = self.hass.async_create_task(self._async_refresh_trains())
         else:
             self.async_write_ha_state()
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._refresh_task and not self._refresh_task.done():
+            self._refresh_task.cancel()
+            await asyncio.gather(self._refresh_task, return_exceptions=True)
+        await super().async_will_remove_from_hass()
 
     async def _async_refresh_trains(self) -> None:
         state = self.hass.data[DOMAIN].get(KEY_EXPLORER, {})
@@ -418,7 +440,8 @@ class RenfeExplorerSensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
             state["trains"] = []
             state["last_error"] = "refresh_error"
 
-        self.hass.data[DOMAIN][KEY_EXPLORER] = state
+        if self.hass.data[DOMAIN].get(KEY_EXPLORER) is not state:
+            return
         self._state_data = state
         self.async_write_ha_state()
 

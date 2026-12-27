@@ -1,3 +1,7 @@
+
+function escapeRenfeConfig(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"})[char]);
+}
 /**
  * Renfe Cercanías Config & Explorer Panel Card para Home Assistant
  * Menú interactivo para gestionar la integración, refrescar GTFS y explorar estaciones en vivo.
@@ -325,7 +329,7 @@ class RenfeCercaniasConfigCard extends HTMLElement {
           <svg style="width:24px;height:24px;fill:currentColor" viewBox="0 0 24 24">
             <path d="M12,2C8,2 4,2.5 4,6V15.5A3.5,3.5 0 0,0 7.5,19L6,20.5V21H18V20.5L16.5,19A3.5,3.5 0 0,0 20,15.5V6C20,2.5 16.42,2 12,2M12,4C17,4 18,4.5 18,6V10H6V6C6,4.5 7,4 12,4M6,12H18V15.5A1.5,1.5 0 0,1 16.5,17H7.5A1.5,1.5 0 0,1 6,15.5V12M8.5,13A1.5,1.5 0 0,0 7,14.5A1.5,1.5 0 0,0 8.5,16A1.5,1.5 0 0,0 10,14.5A1.5,1.5 0 0,0 8.5,13M15.5,13A1.5,1.5 0 0,0 14,14.5A1.5,1.5 0 0,0 15.5,16A1.5,1.5 0 0,0 17,14.5A1.5,1.5 0 0,0 15.5,13Z"/>
           </svg>
-          <span>${this._config.title}</span>
+          <span>${escapeRenfeConfig(this._config.title)}</span><span style="font-size:.75rem;margin-left:auto">26.12.027</span>
         </div>
 
         ${this._config.show_gtfs ? `
@@ -339,15 +343,15 @@ class RenfeCercaniasConfigCard extends HTMLElement {
             <div class="stats-grid">
               <div class="stat-card">
                 <div class="stat-label">Estaciones</div>
-                <div class="stat-value">${stopsCount}</div>
+                <div class="stat-value">${escapeRenfeConfig(stopsCount)}</div>
               </div>
               <div class="stat-card">
                 <div class="stat-label">Tamaño SQLite</div>
-                <div class="stat-value">${dbSize}</div>
+                <div class="stat-value">${escapeRenfeConfig(dbSize)}</div>
               </div>
               <div class="stat-card">
                 <div class="stat-label">Antigüedad</div>
-                <div class="stat-value">${cacheAge}</div>
+                <div class="stat-value">${escapeRenfeConfig(cacheAge)}</div>
               </div>
             </div>
             <button id="btn-refresh-gtfs" class="btn" ${this._isRefreshingGtfs ? 'disabled' : ''}>
@@ -362,7 +366,7 @@ class RenfeCercaniasConfigCard extends HTMLElement {
               <span>Explorador Rápido de Estaciones</span>
             </div>
             <div class="search-bar">
-              <input type="text" id="explore-query" placeholder="Ej: Atocha, Sol, Chamartín..." value="${this._searchQuery}">
+              <input type="text" id="explore-query" placeholder="Ej: Atocha, Sol, Chamartín..." value="${escapeRenfeConfig(this._searchQuery)}">
               <select id="explore-line">
                 <option value="">Línea (todas)</option>
                 <option value="C1">C1</option>
@@ -384,14 +388,14 @@ class RenfeCercaniasConfigCard extends HTMLElement {
             ${expStopName ? `
               <div style="background:var(--card-background-color,#fff);border-radius:8px;padding:12px;margin-top:8px;">
                 <div style="font-weight:700;font-size:0.95rem;margin-bottom:8px;color:#6f2c91;">
-                  Estación: ${expStopName}
+                  Estación: ${escapeRenfeConfig(expStopName)}
                 </div>
                 ${explorerTrains.length > 0 ? `
                   <div style="display:flex;flex-direction:column;">
                     ${explorerTrains.map(t => `
                       <div class="train-mini-row">
-                        <div><strong>${t.line}</strong> ➜ ${t.headsign}</div>
-                        <div><strong>${t.departure}</strong> (${Math.round(t.minutes)} min ${t.delay_min > 0 ? `+${Math.round(t.delay_min)}m` : ''})</div>
+                        <div><strong>${escapeRenfeConfig(t.line)}</strong> ➜ ${escapeRenfeConfig(t.headsign)}</div>
+                        <div><strong>${escapeRenfeConfig(t.departure)}</strong> (${Math.round(t.minutes)} min ${t.delay_min > 0 ? `+${Math.round(t.delay_min)}m` : ''})</div>
                       </div>
                     `).join('')}
                   </div>
@@ -412,11 +416,11 @@ class RenfeCercaniasConfigCard extends HTMLElement {
               return `
                 <div class="journey-item">
                   <div>
-                    <div class="journey-name">${a.journey_name || j.entity_id}</div>
-                    <div class="journey-desc">${a.stop_name || a.stop_id} ${a.destination_name ? `➜ ${a.destination_name}` : ''} ${a.line_filter ? `(${a.line_filter})` : ''}</div>
+                    <div class="journey-name">${escapeRenfeConfig(a.journey_name || j.entity_id)}</div>
+                    <div class="journey-desc">${escapeRenfeConfig(a.stop_name || a.stop_id)} ${a.destination_name ? `➜ ${escapeRenfeConfig(a.destination_name)}` : ''} ${a.line_filter ? `(${escapeRenfeConfig(a.line_filter)})` : ''}</div>
                   </div>
                   <div style="text-align:right;">
-                    <div style="font-weight:700;font-size:0.85rem;color:#6f2c91;">${nextTime}</div>
+                    <div style="font-weight:700;font-size:0.85rem;color:#6f2c91;">${escapeRenfeConfig(nextTime)}</div>
                     <div style="font-size:0.75rem;color:${a.is_active ? '#2e7d32' : '#757575'};">${a.is_active ? 'Activo' : 'Fuera de hora'}</div>
                   </div>
                 </div>
@@ -510,7 +514,7 @@ class RenfeCercaniasConfigCardEditor extends HTMLElement {
       <div class="editor-container">
         <div class="form-row">
           <label>Título del panel:</label>
-          <input type="text" id="title" value="${this._config.title || 'Panel Renfe Cercanías'}">
+          <input type="text" id="title" value="${escapeRenfeConfig(this._config.title || 'Panel Renfe Cercanías')}">
         </div>
 
         <div class="checkbox-row">
@@ -549,8 +553,8 @@ class RenfeCercaniasConfigCardEditor extends HTMLElement {
 }
 
 if (!customElements.get("renfe-cercanias-config-card")) {
-  customElements.define("renfe-cercanias-config-card", RenfeCercaniasConfigCard);
+  if (!customElements.get("renfe-cercanias-config-card")) customElements.define("renfe-cercanias-config-card", RenfeCercaniasConfigCard);
 }
 if (!customElements.get("renfe-cercanias-config-card-editor")) {
-  customElements.define("renfe-cercanias-config-card-editor", RenfeCercaniasConfigCardEditor);
+  if (!customElements.get("renfe-cercanias-config-card-editor")) customElements.define("renfe-cercanias-config-card-editor", RenfeCercaniasConfigCardEditor);
 }

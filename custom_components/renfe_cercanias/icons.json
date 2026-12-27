@@ -1,0 +1,13 @@
+{
+  "services": {
+    "refresh_gtfs": {
+      "service": "mdi:database-refresh"
+    },
+    "explore": {
+      "service": "mdi:compass-outline"
+    },
+    "clear_explorer": {
+      "service": "mdi:eraser"
+    }
+  }
+}

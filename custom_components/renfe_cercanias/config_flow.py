@@ -7,7 +7,7 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.config_entries import SOURCE_IMPORT
+from homeassistant.config_entries import SOURCE_IMPORT, ConfigFlowResult
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
     BooleanSelector,
@@ -202,11 +202,12 @@ class RenfeCercaniasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._data: dict[str, Any] = {}
         self._stop_results: list[dict[str, Any]] = []
         self._preview_trains: list[dict[str, Any]] = []
+        self._preview_valid = False
         self._destinations: list[dict[str, str]] = []
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> ConfigFlowResult:
         """Paso 1: parametros del trayecto con selector desplegable interactivo."""
         errors: dict[str, str] = {}
         gtfs = _get_gtfs(self.hass)
@@ -214,7 +215,7 @@ class RenfeCercaniasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             raw_stop = str(user_input.get(CONF_STOP_ID, "")).strip()
-            # Resolver stop_name y stop_id
+            # Resolve only known station IDs; validate against GTFS before creating.
             matched_stop_id = raw_stop
             matched_stop_name = raw_stop
             for opt in stop_options:
@@ -235,9 +236,18 @@ class RenfeCercaniasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except vol.Invalid as err:
                 errors["base"] = str(err)
             else:
-                self._data.update(user_input)
-                # Pasa directamente a elegir el destino (direccion) o previsualizar
-                return await self.async_step_destination_select()
+                try:
+                    await gtfs.ensure_gtfs()
+                    valid_stop = await self.hass.async_add_executor_job(gtfs._get_stop_by_id_sync, matched_stop_id)
+                except Exception:
+                    errors["base"] = "cannot_connect"
+                else:
+                    if not valid_stop:
+                        errors[CONF_STOP_ID] = "invalid_station"
+                    else:
+                        self._data.update(user_input)
+                        self._preview_valid = False
+                        return await self.async_step_destination_select()
 
         return self.async_show_form(
             step_id="user",
@@ -247,7 +257,7 @@ class RenfeCercaniasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_stop_search(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> ConfigFlowResult:
         """Paso 2: buscar parada por nombre o ID."""
         errors: dict[str, str] = {}
 
@@ -323,7 +333,7 @@ class RenfeCercaniasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_stop_select(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> ConfigFlowResult:
         """Paso 3: seleccionar parada encontrada."""
         if user_input is not None:
             selected_id = user_input[CONF_STOP_ID]
@@ -371,7 +381,7 @@ class RenfeCercaniasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_destination_select(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> ConfigFlowResult:
         """Paso 3b: Seleccionar destino final (IMPORTANTE para filtrar dirección).
         
         Una estación puede tener múltiples destinos en diferentes líneas/direcciones.
@@ -431,20 +441,23 @@ class RenfeCercaniasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_preview(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> ConfigFlowResult:
         """Paso 4: previsualizar datos antes de crear el sensor."""
         if user_input is not None:
             if user_input.get("change_stop"):
                 return await self.async_step_stop_search()
             if not user_input.get("confirm_create"):
                 return self.async_abort(reason="preview_cancelled")
+            if not self._preview_valid:
+                return await self.async_step_preview()
             title = self._data.get(CONF_JOURNEY_NAME) or self._data.get(CONF_STOP_NAME)
             await self.async_set_unique_id(_build_unique_id(self._data))
-            self._abort_if_unique_id_configured(updates=self._data)
+            self._abort_if_unique_id_configured()
             return self.async_create_entry(title=title, data=self._data)
 
         errors: dict[str, str] = {}
         self._preview_trains = []
+        self._preview_valid = False
         try:
             gtfs = _get_gtfs(self.hass)
             coordinator = self.hass.data.get(DOMAIN, {}).get(KEY_COORDINATOR)
@@ -457,6 +470,7 @@ class RenfeCercaniasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 trip_updates,
                 self._data.get(CONF_DESTINATION_ID) or None,
             )
+            self._preview_valid = True
         except Exception:
             _LOGGER.exception("Error generando previsualizacion del trayecto")
             errors["base"] = "preview_error"
@@ -486,7 +500,7 @@ class RenfeCercaniasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_import(
         self, import_config: dict[str, Any]
-    ) -> config_entries.FlowResult:
+    ) -> ConfigFlowResult:
         """Importa o actualiza un trayecto definido en configuration.yaml."""
         normalized = _normalize_journey(import_config, managed_by=MANAGED_BY_YAML)
         title = normalized.get(CONF_JOURNEY_NAME) or normalized.get(CONF_STOP_NAME)
@@ -501,23 +515,24 @@ class RenfeCercaniasConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         config_entry: config_entries.ConfigEntry,
     ) -> RenfeCercaniasOptionsFlow:
         """Devuelve el flujo de opciones para editar trayectos."""
-        return RenfeCercaniasOptionsFlow(config_entry)
+        return RenfeCercaniasOptionsFlow()
 
 
 class RenfeCercaniasOptionsFlow(config_entries.OptionsFlow):
     """Permite editar parametros de un trayecto existente."""
 
-    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
-        self._entry = config_entry
-        self._data: dict[str, Any] = {**config_entry.data, **config_entry.options}
+    def __init__(self) -> None:
+        self._data: dict[str, Any] = {}
         self._stop_results: list[dict[str, Any]] = []
         self._destinations: list[dict[str, str]] = []
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> ConfigFlowResult:
         """Paso inicial de opciones con selectores de estacion y destino interactivos."""
-        if self._entry.source == SOURCE_IMPORT:
+        if not self._data:
+            self._data = {**self.config_entry.data, **self.config_entry.options}
+        if self.config_entry.source == SOURCE_IMPORT:
             return self.async_abort(reason="yaml_managed")
 
         errors: dict[str, str] = {}
@@ -658,7 +673,7 @@ class RenfeCercaniasOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_stop_search(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> ConfigFlowResult:
         """Buscar nueva parada para opciones."""
         errors: dict[str, str] = {}
 
@@ -733,7 +748,7 @@ class RenfeCercaniasOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_stop_select(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> ConfigFlowResult:
         """Seleccion de nueva parada en options flow."""
         if user_input is not None:
             selected_id = user_input[CONF_STOP_ID]
@@ -779,7 +794,7 @@ class RenfeCercaniasOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_destination_select(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.FlowResult:
+    ) -> ConfigFlowResult:
         """Paso para seleccionar o cambiar destino en OptionsFlow."""
         if user_input is not None:
             dest_id = user_input.get(CONF_DESTINATION_ID)

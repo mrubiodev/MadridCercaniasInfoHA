@@ -15,11 +15,12 @@ import zipfile
 from datetime import date, datetime, timedelta
 from typing import Any
 
-import pytz
+from zoneinfo import ZoneInfo
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .secure_download import download_gtfs
 from .const import (
     DEFAULT_NUCLEUS,
     DOMAIN,
@@ -37,7 +38,7 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 # Cache timezone at module level to avoid blocking I/O in async functions
-_TZ_MADRID = pytz.timezone(TZ_MADRID)
+_TZ_MADRID = ZoneInfo(TZ_MADRID)
 
 
 def _normalize_text(value: str) -> str:
@@ -134,27 +135,22 @@ class RenfeGtfsManager:
     async def ensure_gtfs(self) -> None:
         """Descarga y reconstruye la BD si esta caducada."""
         async with self._lock:
-            if not self._needs_refresh() and self._is_db_usable():
+            needs_refresh, usable = await self.hass.async_add_executor_job(lambda: (self._needs_refresh(), self._is_db_usable()))
+            if not needs_refresh and usable:
                 return
             _LOGGER.info("Descargando GTFS estatico de Renfe...")
-            zip_bytes = await self.hass.async_add_executor_job(self._download_sync)
-            await self.hass.async_add_executor_job(self._build_db_sync, zip_bytes)
+            try:
+                zip_bytes = await self.hass.async_add_executor_job(self._download_sync)
+                await self.hass.async_add_executor_job(self._build_db_sync, zip_bytes)
+            except Exception:
+                if usable:
+                    _LOGGER.warning("No se pudo actualizar GTFS; se conserva el catálogo local existente")
+                    return
+                raise
             _LOGGER.info("GTFS cargado en SQLite: %s", self._db_path)
 
     def _download_sync(self) -> bytes:
-        import warnings
-        import requests
-
-        try:
-            resp = requests.get(GTFS_STATIC_URL, timeout=90)
-            resp.raise_for_status()
-            return resp.content
-        except requests.exceptions.SSLError:
-            _LOGGER.warning("Certificado SSL de Renfe genero error de verificacion, reintentando sin verificar...")
-            warnings.filterwarnings("ignore", message="Unverified HTTPS request")
-            resp = requests.get(GTFS_STATIC_URL, timeout=90, verify=False)
-            resp.raise_for_status()
-            return resp.content
+        return download_gtfs(GTFS_STATIC_URL)
 
     def _build_db_sync(self, zip_bytes: bytes) -> None:
         """Construye la BD SQLite a partir del zip GTFS."""
@@ -172,6 +168,9 @@ class RenfeGtfsManager:
             c.execute("PRAGMA journal_mode=DELETE")
 
             with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+                members = zf.infolist()
+                if sum(member.file_size for member in members) > 512 * 1024 * 1024:
+                    raise ValueError("GTFS expanded size exceeds limit")
                 names = zf.namelist()
 
                 c.execute("DROP TABLE IF EXISTS stops")
@@ -341,6 +340,12 @@ class RenfeGtfsManager:
                     "CREATE INDEX IF NOT EXISTS idx_cd ON calendar_dates(service_id,date)"
                 )
 
+            c.execute("SELECT 1 FROM stops LIMIT 1")
+            if c.fetchone() is None:
+                raise ValueError("GTFS does not contain stations")
+            c.execute("SELECT 1 FROM stop_times WHERE stop_sequence > 0 LIMIT 1")
+            if c.fetchone() is None:
+                raise ValueError("GTFS does not contain valid stop times")
             conn.commit()
         finally:
             conn.close()
@@ -599,7 +604,7 @@ class RenfeGtfsManager:
         
         El destino puede ser una parada intermedia o final del trayecto.
         """
-        tz = pytz.timezone(TZ_MADRID)
+        tz = _TZ_MADRID
         now_mad = datetime.now(tz)
         today = now_mad.date()
         now_secs = now_mad.hour * 3600 + now_mad.minute * 60 + now_mad.second
@@ -666,27 +671,20 @@ class RenfeGtfsManager:
                 trip_delays = trip_updates.get(trip_id, {})
                 delay_secs = trip_delays.get(stop_id, trip_delays.get("__trip_delay__", 0))
                 real_secs = sched_secs + delay_secs
-                diff = real_secs - now_secs
-
-                # Soporte cambio de día / medianoche
-                is_valid_service = False
+                # A daily service ID can be active on all three days. Consider
+                # each applicable timetable date instead of short-circuiting on today.
+                offsets = []
                 if svc_id in today_services:
-                    is_valid_service = True
-                elif now_mad.hour >= 21 and sched_secs < 14400 and svc_id in tomorrow_services:
-                    # Tren de madrugada de mañana calculado desde noche de hoy
-                    diff += 86400
-                    is_valid_service = True
-                elif now_mad.hour < 4 and sched_secs >= 86400 and svc_id in yesterday_services:
-                    # Tren GTFS codificado > 24h del servicio del dia anterior
-                    diff -= 86400
-                    is_valid_service = True
-
-                if not is_valid_service:
+                    offsets.append(0)
+                if now_mad.hour >= 21 and sched_secs < 14400 and svc_id in tomorrow_services:
+                    offsets.append(86400)
+                if now_mad.hour < 4 and sched_secs >= 86400 and svc_id in yesterday_services:
+                    offsets.append(-86400)
+                diffs = [real_secs - now_secs + offset for offset in offsets]
+                valid = [diff for diff in diffs if -60 <= diff <= 10800]
+                if not valid:
                     continue
-
-                # Mantener ventana de -60s hasta 3 horas (10800s)
-                if diff < -60 or diff > 10800:
-                    continue
+                diff = min(valid)
 
                 trains.append(
                     {
@@ -787,6 +785,7 @@ class RenfeRTCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=None,  # Shared across config entries; shut down on last unload.
             name=DOMAIN,
             update_interval=timedelta(seconds=SCAN_INTERVAL_SECS),
         )
@@ -838,7 +837,7 @@ class RenfeRTCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if isinstance(trip_level_delay, (int, float)):
                 stop_delays["__trip_delay__"] = int(trip_level_delay)
 
-            for stop_update in trip_update.get("stopTimeUpdate") or []:
+            for stop_update in trip_update.get("stopTimeUpdate") or trip_update.get("stop_time_update") or []:
                 if not isinstance(stop_update, dict):
                     continue
 

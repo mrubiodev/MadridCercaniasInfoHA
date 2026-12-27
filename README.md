@@ -1,10 +1,16 @@
 # 🚆 Renfe Cercanías Madrid para Home Assistant
 
+> **Versión candidata 26.12.027** (manifest 26.12.270). Desde HA 2026.11 utiliza Marketplace integrado; el HACS anterior es la vía histórica para instalaciones anteriores. El repositorio se puede añadir como integración personalizada si aún no figura en catálogo. Esta revisión prepara la validación oficial, no supone inclusión/aceptación. Compatibilidad mínima declarada 2026.3 (marca local y APIs modernas); objetivo de CI 2026.12.3. La versión 1.2.0 histórica permanece en el historial Git.
+
+Consulta [CHANGELOG](CHANGELOG.md). Las tarjetas se sirven con APIs públicas de HA; recursos Lovelace que ya existan no se modifican. Si hace falta registrarlas explícitamente, usa `/renfe_cercanias_frontend/renfe-cercanias-card.js`, `/renfe_cercanias_frontend/renfe-cercanias-config-card.js` y `/renfe_cercanias_frontend/renfe-cercanias-map-card.js` como módulos JS.
+
+![Icono de la integración comunitaria](custom_components/renfe_cercanias/brand/icon.png)
+
 <div align="center">
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge&logo=home-assistant)](https://github.com/hacs/default)
-[![version](https://img.shields.io/badge/Versión-v1.2.0-blue.svg?style=for-the-badge&logo=git)](custom_components/renfe_cercanias/manifest.json)
-[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2024.1+-brightgreen.svg?style=for-the-badge&logo=home-assistant)](https://www.home-assistant.io/)
+[![version](https://img.shields.io/badge/Versión-26.12.027-blue.svg?style=for-the-badge&logo=git)](custom_components/renfe_cercanias/manifest.json)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.3+-brightgreen.svg?style=for-the-badge&logo=home-assistant)](https://www.home-assistant.io/)
 [![License](https://img.shields.io/badge/Licencia-MIT-green.svg?style=for-the-badge)](LICENSE)
 
 [![Lines](https://img.shields.io/badge/Líneas-C1%20a%20C10%20Madrid-purple.svg?style=for-the-badge&logo=subway)](https://www.renfe.com)
@@ -27,7 +33,7 @@
    * [3. renfe-cercanias-config-card (Panel y Explorador)](#3-renfe-cercanias-config-card---panel-de-gestión-y-explorador)
 3. [🚀 Características Principales](#-características-principales)
 4. [📦 Instalación](#-instalación)
-   * [Método 1: HACS (Recomendado)](#método-1-hacs-recomendado)
+   * [Método 1: HACS (versiones antiguas de HA)](#método-1-hacs-recomendado)
    * [Método 2: Manual](#método-2-manual)
 5. [⚙️ Configuración de Trayectos](#️-configuración-de-trayectos)
    * [Desde la Interfaz Gráfica (UI)](#desde-la-interfaz-gráfica-ui---recomendado)
@@ -137,7 +143,17 @@ show_journeys: true
 
 ## 📦 Instalación
 
-### Método 1: HACS (Recomendado)
+### Marketplace (Home Assistant 2026.11 o posterior)
+
+1. Abre Marketplace en Home Assistant. Si esta integración no aparece en el catálogo, añade el repositorio `https://github.com/mrubiodev/MadridCercaniasInfoHA` como integración personalizada siguiendo la [guía de Marketplace](https://contributors.home-assistant.io/marketplace/).
+2. Instala la versión publicada que corresponda a tu Home Assistant. Esta rama es candidata; no es una release publicada.
+3. Abre Ajustes → Dispositivos y servicios → Añadir integración → Renfe Cercanías Madrid. Configura origen, destino y trayecto.
+4. Para actualizar una versión ya cargada, Marketplace indicará el reinicio necesario.
+
+En HA 2026.3–2026.10, HACS/manual son vías históricas; no instales HACS legacy en una versión que ya incorpora Marketplace.
+
+
+### Método 1: HACS (versiones antiguas de HA)
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=mrubiodev&repository=MadridCercaniasInfoHA&category=integration)
 

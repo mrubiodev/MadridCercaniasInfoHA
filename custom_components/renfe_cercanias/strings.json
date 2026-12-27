@@ -12,6 +12,14 @@
           "n_trains": "Number of trains to show",
           "active_from": "Active from (HH:MM, empty = always)",
           "active_to": "Active to (HH:MM, empty = always)"
+        },
+        "data_description": {
+          "journey_name": "Journey name (e.g. Morning C5)",
+          "stop_id": "Origin station (search or select)",
+          "line": "Line (leave empty for any)",
+          "n_trains": "Number of trains to show",
+          "active_from": "Active from (HH:MM, empty = always)",
+          "active_to": "Active to (HH:MM, empty = always)"
         }
       },
       "stop_search": {
@@ -19,12 +27,18 @@
         "description": "Type part of the station name or station ID. If there are no results, you can use manual ID. {all_hint}",
         "data": {
           "stop_query": "Station name or ID"
+        },
+        "data_description": {
+          "stop_query": "Station name or ID"
         }
       },
       "stop_select": {
         "title": "Select station",
         "description": "Found {results_count} results.",
         "data": {
+          "stop_id": "Station"
+        },
+        "data_description": {
           "stop_id": "Station"
         }
       },
@@ -34,12 +48,19 @@
         "data": {
           "change_stop": "Change station",
           "confirm_create": "Create sensor with this configuration"
+        },
+        "data_description": {
+          "change_stop": "Change station",
+          "confirm_create": "Create sensor with this configuration"
         }
       },
       "destination_select": {
         "title": "Select destination (direction)",
         "description": "Origin station: {stop_name}\nFound {destinations_count} possible destinations. Select your destination station to filter only trains travelling in that direction:",
         "data": {
+          "destination_id": "Destination station"
+        },
+        "data_description": {
           "destination_id": "Destination station"
         }
       }
@@ -50,7 +71,9 @@
       "stop_id_not_found": "Station ID not found in Renfe database. Check the ID or search by name.",
       "gtfs_error": "Could not load Renfe station data. Check connectivity and try again.",
       "invalid_time": "Invalid time format, use HH:MM (e.g. 07:30)",
-      "preview_error": "Could not generate journey preview. Check your configuration and try again."
+      "preview_error": "Could not generate journey preview. Check your configuration and try again.",
+      "invalid_station": "Select a valid station",
+      "cannot_connect": "Cannot retrieve the Renfe station catalog"
     },
     "abort": {
       "already_configured": "This journey is already configured",
@@ -73,6 +96,15 @@
           "n_trains": "Number of trains",
           "active_from": "Active from (HH:MM)",
           "active_to": "Active to (HH:MM)"
+        },
+        "data_description": {
+          "journey_name": "Journey name",
+          "stop_id": "Origin station (search or select)",
+          "destination_id": "Destination station",
+          "line": "Line",
+          "n_trains": "Number of trains",
+          "active_from": "Active from (HH:MM)",
+          "active_to": "Active to (HH:MM)"
         }
       },
       "stop_search": {
@@ -80,11 +112,17 @@
         "description": "{all_hint}",
         "data": {
           "stop_query": "Station name or ID"
+        },
+        "data_description": {
+          "stop_query": "Station name or ID"
         }
       },
       "stop_select": {
         "title": "Select station",
         "data": {
+          "stop_id": "Station"
+        },
+        "data_description": {
           "stop_id": "Station"
         }
       },
@@ -93,6 +131,9 @@
         "description": "Origin station: {stop_name}\nSelect a destination station to filter trains in that direction:",
         "data": {
           "destination_id": "Destination station"
+        },
+        "data_description": {
+          "destination_id": "Destination station"
         }
       }
     },
@@ -100,7 +141,85 @@
       "query_too_short": "Enter at least 2 characters",
       "no_results": "No stations found for that name or ID",
       "gtfs_error": "Could not load Renfe station data. Check connectivity and try again.",
-      "invalid_time": "Invalid time format, use HH:MM (e.g. 07:30)"
+      "invalid_time": "Invalid time format, use HH:MM (e.g. 07:30)",
+      "stop_id_not_found": "Station ID not found in Renfe database. Check the ID or search by name.",
+      "invalid_station": "Select a valid station"
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "Load at least one journey first."
+    },
+    "refresh_failed": {
+      "message": "Unable to refresh the Renfe catalog."
+    },
+    "invalid_station": {
+      "message": "Select a valid station."
+    },
+    "yaml_managed": {
+      "message": "This journey is managed from configuration.yaml and is read-only in the UI."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "journey": {
+        "name": "Next train"
+      },
+      "explorer": {
+        "name": "Explorer"
+      }
+    },
+    "button": {
+      "refresh_gtfs": {
+        "name": "Refresh GTFS"
+      }
+    },
+    "select": {
+      "station": {
+        "name": "Origin station"
+      },
+      "line": {
+        "name": "Line"
+      },
+      "destination": {
+        "name": "Destination"
+      }
+    }
+  },
+  "services": {
+    "refresh_gtfs": {
+      "name": "Refresh static GTFS",
+      "description": "Download and rebuild the Renfe timetable cache."
+    },
+    "explore": {
+      "name": "Temporary explorer",
+      "description": "Look up departures without creating a configured journey.",
+      "fields": {
+        "query": {
+          "name": "Station search",
+          "description": "Partial origin station name, if no station ID is provided."
+        },
+        "stop_id": {
+          "name": "Origin station ID",
+          "description": "Exact GTFS origin station ID. Takes precedence over search."
+        },
+        "destination_id": {
+          "name": "Destination station ID",
+          "description": "Exact GTFS destination station ID to filter the direction."
+        },
+        "line": {
+          "name": "Line",
+          "description": "Optional line filter, for example C5."
+        },
+        "n_trains": {
+          "name": "Number of trains",
+          "description": "Number of upcoming departures to calculate."
+        }
+      }
+    },
+    "clear_explorer": {
+      "name": "Clear explorer",
+      "description": "Clear the last result of the temporary explorer."
     }
   }
 }

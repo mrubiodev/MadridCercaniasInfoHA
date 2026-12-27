@@ -6,9 +6,12 @@ import logging
 from typing import Any
 
 from homeassistant.components.select import SelectEntity
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, SOURCE_IMPORT
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceEntryType
+from homeassistant.const import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
@@ -37,8 +40,8 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Configura las entidades select interactivas para el trayecto."""
-    coordinator = hass.data[DOMAIN][KEY_COORDINATOR]
-    gtfs = hass.data[DOMAIN][KEY_GTFS]
+    coordinator = entry.runtime_data.coordinator
+    gtfs = entry.runtime_data.gtfs
 
     entities: list[SelectEntity] = [
         RenfeStationSelect(hass, entry, coordinator, gtfs),
@@ -52,6 +55,7 @@ class _RenfeBaseSelect(SelectEntity):
     """Clase base para entidades select de Renfe Cercanias."""
 
     _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, coordinator, gtfs) -> None:
         self.hass = hass
@@ -65,8 +69,16 @@ class _RenfeBaseSelect(SelectEntity):
             name=journey_name,
             manufacturer="Renfe",
             model="Cercanias Madrid",
-            entry_type="service",
+            entry_type=DeviceEntryType.SERVICE,
         )
+
+    @property
+    def available(self) -> bool:
+        return self._entry.source != SOURCE_IMPORT
+
+    def _assert_user_managed(self) -> None:
+        if self._entry.source == SOURCE_IMPORT:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="yaml_managed")
 
     @property
     def current_config(self) -> dict[str, Any]:
@@ -82,7 +94,7 @@ class RenfeStationSelect(_RenfeBaseSelect):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, coordinator, gtfs) -> None:
         super().__init__(hass, entry, coordinator, gtfs)
         self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_station_select"
-        self._attr_name = "Estación de origen"
+        self._attr_translation_key = "station"
         self._label_to_id: dict[str, str] = {}
         self._id_to_label: dict[str, str] = {}
         self._attr_options: list[str] = []
@@ -138,6 +150,7 @@ class RenfeStationSelect(_RenfeBaseSelect):
 
     async def async_select_option(self, option: str) -> None:
         """Cambia la estacion de origen del trayecto."""
+        self._assert_user_managed()
         stop_id = self._label_to_id.get(option)
         if not stop_id:
             _LOGGER.warning("Estacion desconocida seleccionada: %s", option)
@@ -163,7 +176,7 @@ class RenfeLineSelect(_RenfeBaseSelect):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, coordinator, gtfs) -> None:
         super().__init__(hass, entry, coordinator, gtfs)
         self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_line_select"
-        self._attr_name = "Línea"
+        self._attr_translation_key = "line"
         self._attr_options = [ANY_LINE_LABEL] + list(MADRID_LINES)
 
     async def async_added_to_hass(self) -> None:
@@ -197,6 +210,7 @@ class RenfeLineSelect(_RenfeBaseSelect):
 
     async def async_select_option(self, option: str) -> None:
         """Cambia el filtro de linea del trayecto."""
+        self._assert_user_managed()
         new_line = "" if option == ANY_LINE_LABEL else option.strip()
         new_options = dict(self.current_config)
         new_options[CONF_LINE] = new_line
@@ -212,7 +226,7 @@ class RenfeDestinationSelect(_RenfeBaseSelect):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, coordinator, gtfs) -> None:
         super().__init__(hass, entry, coordinator, gtfs)
         self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_destination_select"
-        self._attr_name = "Destino (dirección)"
+        self._attr_translation_key = "destination"
         self._dest_to_id: dict[str, str] = {ANY_DESTINATION_LABEL: ""}
         self._id_to_dest: dict[str, str] = {"": ANY_DESTINATION_LABEL}
         self._attr_options = [ANY_DESTINATION_LABEL]
@@ -269,6 +283,7 @@ class RenfeDestinationSelect(_RenfeBaseSelect):
 
     async def async_select_option(self, option: str) -> None:
         """Cambia el filtro de destino del trayecto."""
+        self._assert_user_managed()
         dest_id = self._dest_to_id.get(option, "")
         dest_name = option.split(" (")[0] if (" (" in option and option != ANY_DESTINATION_LABEL) else ""
 

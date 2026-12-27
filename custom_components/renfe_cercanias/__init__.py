@@ -4,24 +4,26 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import asyncio
+from dataclasses import dataclass
 import os
 import voluptuous as vol
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.exceptions import ConfigEntryNotReady
+from .services import async_setup_services
 
 from .const import (
     CONF_ACTIVE_FROM,
     CONF_ACTIVE_TO,
     CONF_DESTINATION_ID,
+    CONF_DESTINATION_NAME,
     CONF_JOURNEY_NAME,
     CONF_LINE,
     CONF_N_TRAINS,
     CONF_STOP_ID,
     CONF_STOP_NAME,
-    DEFAULT_NUCLEUS,
     DEFAULT_N_TRAINS,
     DOMAIN,
     KEY_COORDINATOR,
@@ -29,11 +31,10 @@ from .const import (
     KEY_EXPLORER_ENTITY_CREATED,
     KEY_EXPLORER_OWNER_ENTRY,
     KEY_GTFS,
-    SERVICE_CLEAR_EXPLORER,
-    SERVICE_EXPLORE,
-    SIGNAL_EXPLORER_UPDATED,
 )
 from .coordinator import RenfeGtfsManager, RenfeRTCoordinator
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[str] = ["sensor", "button", "select"]
 
@@ -42,6 +43,8 @@ _JOURNEY_SCHEMA = vol.Schema(
         vol.Required(CONF_JOURNEY_NAME): cv.string,
         vol.Required(CONF_STOP_ID): cv.string,
         vol.Optional(CONF_STOP_NAME): cv.string,
+        vol.Optional(CONF_DESTINATION_ID, default=""): cv.string,
+        vol.Optional(CONF_DESTINATION_NAME, default=""): cv.string,
         vol.Optional(CONF_LINE, default=""): cv.string,
         vol.Optional(CONF_N_TRAINS, default=DEFAULT_N_TRAINS): vol.All(
             vol.Coerce(int), vol.Range(min=1, max=5)
@@ -55,9 +58,6 @@ CONFIG_SCHEMA = vol.Schema(
     {DOMAIN: vol.All(cv.ensure_list, [_JOURNEY_SCHEMA])},
     extra=vol.ALLOW_EXTRA,
 )
-
-_LOGGER = logging.getLogger(__name__)
-
 
 def _build_versioned_card_urls(frontend_dir: str) -> list[str]:
     """Genera URLs con hash de contenido para invalidar caché del navegador al actualizar."""
@@ -80,271 +80,146 @@ def _build_versioned_card_urls(frontend_dir: str) -> list[str]:
 
 
 async def _async_register_frontend(hass: HomeAssistant) -> None:
-    """Registra automaticamente las tarjetas Lovelace en Home Assistant."""
-    if hass.data.get(DOMAIN, {}).get("frontend_registered"):
-        return
+    """Serve the frontend once for the lifetime of the domain."""
+    from homeassistant.components.http import StaticPathConfig
 
+    domain = hass.data.setdefault(DOMAIN, {})
+    if domain.get("frontend_registered"):
+        return
     frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
-    if not os.path.exists(frontend_dir):
-        return
-
-    # 1. Registrar ruta estática
-    try:
-        if hasattr(hass.http, "async_register_static_paths"):
-            from homeassistant.components.http import StaticPathConfig
-            await hass.http.async_register_static_paths([
-                StaticPathConfig(
-                    "/renfe_cercanias_frontend",
-                    frontend_dir,
-                    cache_headers=False,
-                )
-            ])
-        elif hasattr(hass.http, "register_static_path"):
-            hass.http.register_static_path(
-                "/renfe_cercanias_frontend",
-                frontend_dir,
-                cache_headers=False,
-            )
-    except Exception as err:
-        _LOGGER.debug("Ruta estatica ya registrada o no disponible: %s", err)
-
-    cards = await hass.async_add_executor_job(_build_versioned_card_urls, frontend_dir)
-
-    # 2. Inyectar en frontend global (extra_js_url)
-    try:
-        from homeassistant.components.frontend import add_extra_js_url
-        for card_url in cards:
-            add_extra_js_url(hass, card_url)
-    except Exception as err:
-        _LOGGER.debug("No se pudo inyectar extra_js_url: %s", err)
-
-    # 3. Registrar directamente en recursos de Lovelace para asegurar disponibilidad
-    async def _async_register_lovelace_resources(_event=None) -> None:
-        try:
-            lovelace = hass.data.get("lovelace")
-            if not lovelace:
-                return
-
-            resources = getattr(lovelace, "resources", None)
-            if resources is None and isinstance(lovelace, dict):
-                resources = lovelace.get("resources")
-
-            if resources is None:
-                return
-
-            if hasattr(resources, "async_is_loaded") and not resources.async_is_loaded:
-                await resources.async_load()
-
-            existing_items = resources.async_items() if hasattr(resources, "async_items") else []
-            for card_url in cards:
-                base_url = card_url.split("?")[0]
-                matching = [
-                    item for item in existing_items
-                    if item.get("url", "").split("?")[0] == base_url
-                ]
-                if not matching and hasattr(resources, "async_create"):
-                    await resources.async_create({"res_type": "module", "url": card_url})
-                elif matching and hasattr(resources, "async_update_item"):
-                    for item in matching:
-                        if item.get("url") != card_url:
-                            await resources.async_update_item(
-                                item["id"], {"res_type": "module", "url": card_url}
-                            )
-        except Exception as err:
-            _LOGGER.debug("No se pudieron registrar recursos Lovelace automáticos: %s", err)
-
-    await _async_register_lovelace_resources()
-    hass.bus.async_listen_once("homeassistant_started", _async_register_lovelace_resources)
-
-    hass.data.setdefault(DOMAIN, {})["frontend_registered"] = True
-
-SERVICE_REFRESH_GTFS = "refresh_gtfs"
-
-_EXPLORE_SCHEMA = vol.Schema(
-    {
-        vol.Optional("query", default=""): cv.string,
-        vol.Optional(CONF_STOP_ID): cv.string,
-        vol.Optional(CONF_DESTINATION_ID): cv.string,
-        vol.Optional(CONF_LINE, default=""): cv.string,
-        vol.Optional(CONF_N_TRAINS, default=5): vol.All(
-            vol.Coerce(int), vol.Range(min=1, max=10)
-        ),
-    }
-)
+    await hass.http.async_register_static_paths([
+        StaticPathConfig("/renfe_cercanias_frontend", frontend_dir, False)
+    ])
+    domain["card_urls"] = await hass.async_add_executor_job(_build_versioned_card_urls, frontend_dir)
+    domain["frontend_registered"] = True
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Importa trayectos declarados en configuration.yaml."""
     hass.data.setdefault(DOMAIN, {})
     await _async_register_frontend(hass)
+    async_setup_services(hass)
 
     for journey in config.get(DOMAIN, []):
-        await hass.config_entries.flow.async_init(
+        hass.async_create_task(hass.config_entries.flow.async_init(
             DOMAIN,
             context={"source": SOURCE_IMPORT},
             data=journey,
-        )
+        ))
 
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Configura una entrada de trayecto."""
-    hass.data.setdefault(DOMAIN, {})
-    await _async_register_frontend(hass)
+@dataclass
+class RenfeRuntimeData:
+    """References to the shared catalog and realtime coordinator."""
+    gtfs: RenfeGtfsManager
+    coordinator: RenfeRTCoordinator
 
-    if KEY_GTFS not in hass.data[DOMAIN]:
-        hass.data[DOMAIN][KEY_GTFS] = RenfeGtfsManager(hass)
 
-    if not hass.services.has_service(DOMAIN, SERVICE_REFRESH_GTFS):
+RenfeConfigEntry = ConfigEntry[RenfeRuntimeData]
 
-        async def _async_handle_refresh_gtfs(call) -> None:
-            """Servicio para forzar refresco GTFS y recargar sensores."""
-            await hass.data[DOMAIN][KEY_GTFS].force_refresh()
-            for cfg in hass.config_entries.async_entries(DOMAIN):
-                await hass.config_entries.async_reload(cfg.entry_id)
 
-        async_register_admin_service(
-            hass,
-            DOMAIN,
-            SERVICE_REFRESH_GTFS,
-            _async_handle_refresh_gtfs,
-            schema=vol.Schema({}),
-        )
+async def async_setup_entry(hass: HomeAssistant, entry: RenfeConfigEntry) -> bool:
+    """Set up one journey, reusing a domain-owned coordinator only after a successful refresh."""
+    from homeassistant.components.frontend import add_extra_js_url
 
-    if not hass.services.has_service(DOMAIN, SERVICE_EXPLORE):
-
-        async def _async_handle_explore(call) -> None:
-            """Busca estacion/linea temporal y publica resultado para el Explorador."""
-            gtfs = hass.data[DOMAIN][KEY_GTFS]
-            coordinator = hass.data[DOMAIN][KEY_COORDINATOR]
-
-            query = (call.data.get("query") or "").strip()
-            stop_id = (call.data.get(CONF_STOP_ID) or "").strip()
-            destination_id = (call.data.get(CONF_DESTINATION_ID) or "").strip()
-            line = (call.data.get(CONF_LINE) or "").strip()
-            n_trains = int(call.data.get(CONF_N_TRAINS, 5))
-
-            state = {
-                "query": query,
-                "stop_id": None,
-                "stop_name": None,
-                "destination": destination_id or None,
-                "line": line or None,
-                "nucleus": DEFAULT_NUCLEUS,
-                "nuclei": [DEFAULT_NUCLEUS],
-                "n_trains": n_trains,
-                "trains": [],
-                "last_error": None,
-            }
-
-            try:
-                stop_result = None
-                if stop_id:
-                    stop_result = await hass.async_add_executor_job(
-                        gtfs._get_stop_by_id_sync,
-                        stop_id,
-                    )
-                    if not stop_result:
-                        state["last_error"] = f"stop_id_not_found:{stop_id}"
-                elif query:
-                    stop_results = await gtfs.search_stops(query, limit=30)
-                    if stop_results:
-                        stop_result = stop_results[0]
-                    else:
-                        state["last_error"] = f"no_results:{query}"
-
-                if stop_result:
-                    state["stop_id"] = stop_result.get("stop_id")
-                    state["stop_name"] = stop_result.get("name")
-                    nuclei = await hass.async_add_executor_job(
-                        gtfs.get_stop_nuclei,
-                        state["stop_id"],
-                    )
-                    state["nuclei"] = nuclei
-                    state["nucleus"] = nuclei[0] if nuclei else DEFAULT_NUCLEUS
-                    trip_updates = (coordinator.data or {}).get("trip_updates", {})
-                    state["trains"] = await gtfs.get_next_trains(
-                        state["stop_id"],
-                        state["line"],
-                        state["n_trains"],
-                        trip_updates,
-                        state["destination"],
-                    )
-            except Exception as err:
-                state["last_error"] = f"explore_error:{err}"
-
-            hass.data[DOMAIN][KEY_EXPLORER] = state
-            async_dispatcher_send(hass, SIGNAL_EXPLORER_UPDATED)
-
-        async_register_admin_service(
-            hass,
-            DOMAIN,
-            SERVICE_EXPLORE,
-            _async_handle_explore,
-            schema=_EXPLORE_SCHEMA,
-        )
-
-    if not hass.services.has_service(DOMAIN, SERVICE_CLEAR_EXPLORER):
-
-        async def _async_handle_clear_explorer(call) -> None:
-            """Limpia el estado del explorador temporal."""
-            hass.data[DOMAIN][KEY_EXPLORER] = {
-                "query": "",
-                "stop_id": None,
-                "stop_name": None,
-                "line": None,
-                "nucleus": DEFAULT_NUCLEUS,
-                "nuclei": [DEFAULT_NUCLEUS],
-                "n_trains": 5,
-                "trains": [],
-                "last_error": None,
-            }
-            async_dispatcher_send(hass, SIGNAL_EXPLORER_UPDATED)
-
-        async_register_admin_service(
-            hass,
-            DOMAIN,
-            SERVICE_CLEAR_EXPLORER,
-            _async_handle_clear_explorer,
-            schema=vol.Schema({}),
-        )
-
-    if KEY_COORDINATOR not in hass.data[DOMAIN]:
-        coordinator = RenfeRTCoordinator(hass)
-        hass.data[DOMAIN][KEY_COORDINATOR] = coordinator
-        await coordinator.async_config_entry_first_refresh()
-
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    domain = hass.data.setdefault(DOMAIN, {})
+    lock = domain.setdefault("entry_lock", asyncio.Lock())
+    async with lock:
+        if KEY_GTFS not in domain:
+            domain[KEY_GTFS] = RenfeGtfsManager(hass)
+        gtfs = domain[KEY_GTFS]
+        coordinator = domain.get(KEY_COORDINATOR)
+        created = coordinator is None
+        try:
+            await gtfs.ensure_gtfs()
+            if created:
+                coordinator = RenfeRTCoordinator(hass)
+                await coordinator.async_refresh()
+                if not coordinator.last_update_success:
+                    raise ConfigEntryNotReady("Renfe realtime data unavailable")
+                domain[KEY_COORDINATOR] = coordinator
+            entry.runtime_data = RenfeRuntimeData(gtfs, coordinator)
+            await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        except Exception as err:
+            if created and coordinator is not None:
+                await coordinator.async_shutdown()
+                domain.pop(KEY_COORDINATOR, None)
+            if domain.get(KEY_EXPLORER_OWNER_ENTRY) == entry.entry_id:
+                domain.pop(KEY_EXPLORER_OWNER_ENTRY, None)
+                domain.pop(KEY_EXPLORER_ENTITY_CREATED, None)
+            if isinstance(err, ConfigEntryNotReady):
+                raise
+            raise ConfigEntryNotReady("Unable to load Renfe data or platforms") from err
+        domain.setdefault("loaded_entries", set()).add(entry.entry_id)
+        for card_url in domain.get("card_urls", []):
+            add_extra_js_url(hass, card_url)
+        entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Descarga una entrada de configuracion."""
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+async def async_unload_entry(hass: HomeAssistant, entry: RenfeConfigEntry) -> bool:
+    """Unload an entry without discarding shared resources used by other journeys."""
+    from homeassistant.components.frontend import remove_extra_js_url
 
-    remaining = [
-        cfg for cfg in hass.config_entries.async_entries(DOMAIN)
-        if cfg.entry_id != entry.entry_id
-    ]
-    if remaining:
-        owner_entry = hass.data.get(DOMAIN, {}).get(KEY_EXPLORER_OWNER_ENTRY)
-        if owner_entry == entry.entry_id:
-            hass.data[DOMAIN][KEY_EXPLORER_ENTITY_CREATED] = False
-            hass.data[DOMAIN][KEY_EXPLORER_OWNER_ENTRY] = remaining[0].entry_id
-            await hass.config_entries.async_reload(remaining[0].entry_id)
+    domain = hass.data[DOMAIN]
+    transfer_to = None
+    async with domain["entry_lock"]:
+        if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+            return False
+        loaded = domain.setdefault("loaded_entries", set())
+        loaded.discard(entry.entry_id)
+        if (domain.get(KEY_EXPLORER_OWNER_ENTRY) == entry.entry_id
+                and domain.get(KEY_EXPLORER_ENTITY_CREATED)):
+            domain.pop(KEY_EXPLORER_ENTITY_CREATED, None)
+            domain.pop(KEY_EXPLORER_OWNER_ENTRY, None)
+            if loaded:
+                transfer_to = sorted(loaded)[0]
+                domain[KEY_EXPLORER_OWNER_ENTRY] = transfer_to
+        if not loaded:
+            coordinator = domain.pop(KEY_COORDINATOR, None)
+            if coordinator is not None:
+                await coordinator.async_shutdown()
+            for card_url in domain.get("card_urls", []):
+                remove_extra_js_url(hass, card_url)
+            domain.pop(KEY_EXPLORER, None)
+    if transfer_to:
+        # Transfer the one logical explorer registry entry before loading it under
+        # another config entry. Core 2026.8+ devices are owned by one config entry.
+        try:
+            _transfer_explorer_registry(hass, entry.entry_id, transfer_to)
+        except Exception:
+            _LOGGER.warning("No se pudo transferir el registro del explorador; se intentará recrear", exc_info=True)
+        # Avoid nested unload while holding the domain lock; the reserved owner
+        # has no explorer entity yet, so its reload cannot transfer it back.
+        hass.async_create_task(hass.config_entries.async_reload(transfer_to))
+    return True
 
-    if not remaining:
-        if hass.services.has_service(DOMAIN, SERVICE_REFRESH_GTFS):
-            hass.services.async_remove(DOMAIN, SERVICE_REFRESH_GTFS)
-        if hass.services.has_service(DOMAIN, SERVICE_EXPLORE):
-            hass.services.async_remove(DOMAIN, SERVICE_EXPLORE)
-        if hass.services.has_service(DOMAIN, SERVICE_CLEAR_EXPLORER):
-            hass.services.async_remove(DOMAIN, SERVICE_CLEAR_EXPLORER)
-        hass.data.pop(DOMAIN, None)
 
-    return unloaded
+def _transfer_explorer_registry(hass: HomeAssistant, old_entry: str, new_entry: str) -> None:
+    """Move the global explorer without changing its unique ID or entity ID."""
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+    registry = dr.async_get(hass)
+    identifier = (DOMAIN, "explorer")
+    if hasattr(registry, "async_get_device_by_identifier"):
+        device = registry.async_get_device_by_identifier(identifier, new_entry)
+        if device is None:
+            old = registry.async_get_device_by_identifier(identifier, old_entry)
+            if old:
+                device = registry.async_update_device(old.id, new_config_entry_id=new_entry)
+    else:
+        device = registry.async_get_device(identifiers={identifier})
+        if device:
+            device = registry.async_update_device(device.id, add_config_entry_id=new_entry, remove_config_entry_id=old_entry)
+    entities = er.async_get(hass)
+    entity_id = entities.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}_explorer")
+    if entity_id:
+        update = {"config_entry_id": new_entry}
+        if device:
+            update["device_id"] = device.id
+        entities.async_update_entity(entity_id, **update)
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:

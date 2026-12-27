@@ -1,3 +1,7 @@
+
+function escapeRenfeCard(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"})[char]);
+}
 /**
  * Renfe Cercanías Card para Home Assistant
  * Tarjeta interactiva para trayectos con cuenta atrás y próximas salidas.
@@ -108,8 +112,8 @@ class RenfeCercaniasCard extends HTMLElement {
     if (!stateObj) {
       this.shadowRoot.innerHTML = `
         <ha-card style="padding: 16px; text-align: center; color: var(--secondary-text-color, #757575);">
-          <div style="font-weight: 600; font-size: 1.05rem; margin-bottom: 6px; color: var(--primary-text-color, #212121);">${this._config.name || "Renfe Cercanías"}</div>
-          <div style="font-size: 0.9rem;">Esperando datos de la entidad <code>${this._config.entity}</code>...</div>
+          <div style="font-weight: 600; font-size: 1.05rem; margin-bottom: 6px; color: var(--primary-text-color, #212121);">${escapeRenfeCard(this._config.name || "Renfe Cercanías")}</div>
+          <div style="font-size: 0.9rem;">Esperando datos de la entidad <code>${escapeRenfeCard(this._config.entity)}</code>...</div>
         </ha-card>
       `;
       return;
@@ -367,7 +371,7 @@ class RenfeCercaniasCard extends HTMLElement {
           <svg style="width:20px;height:20px;fill:currentColor" viewBox="0 0 24 24">
             <path d="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4M12,6A1,1 0 0,0 11,7V12.41L14.71,16.12L16.12,14.71L13,11.59V7A1,1 0 0,0 12,6Z"/>
           </svg>
-          <div><strong>Fuera de horario activo</strong> (${activeWindow || 'Horario programado'})</div>
+          <div><strong>Fuera de horario activo</strong> (${escapeRenfeCard(activeWindow || 'Horario programado')})</div>
         </div>
       `;
     }
@@ -380,7 +384,7 @@ class RenfeCercaniasCard extends HTMLElement {
       contentHtml += `
         <div class="empty-state">
           <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12,2C8,2 4,2.5 4,6V15.5A3.5,3.5 0 0,0 7.5,19L6,20.5V21H18V20.5L16.5,19A3.5,3.5 0 0,0 20,15.5V6C20,2.5 16.42,2 12,2M12,4C17,4 18,4.5 18,6V10H6V6C6,4.5 7,4 12,4M6,12H18V15.5A1.5,1.5 0 0,1 16.5,17H7.5A1.5,1.5 0 0,1 6,15.5V12M8.5,13A1.5,1.5 0 0,0 7,14.5A1.5,1.5 0 0,0 8.5,16A1.5,1.5 0 0,0 10,14.5A1.5,1.5 0 0,0 8.5,13M15.5,13A1.5,1.5 0 0,0 14,14.5A1.5,1.5 0 0,0 15.5,16A1.5,1.5 0 0,0 17,14.5A1.5,1.5 0 0,0 15.5,13Z"/></svg>
-          <div>${emptyMsg}</div>
+          <div>${escapeRenfeCard(emptyMsg)}</div>
         </div>
       `;
     } else {
@@ -406,12 +410,12 @@ class RenfeCercaniasCard extends HTMLElement {
               ${countdownText} <span class="hero-unit">${countdownUnit}</span>
             </div>
             <div class="hero-subhead">
-              <span class="line-pill" style="${getLineBadgeStyle(nextTrain.line)}">${nextTrain.line || 'C'}</span>
-              <span>${nextTrain.headsign || 'Destino'}</span>
+              <span class="line-pill" style="${getLineBadgeStyle(nextTrain.line)}">${escapeRenfeCard(nextTrain.line || 'C')}</span>
+              <span>${escapeRenfeCard(nextTrain.headsign || 'Destino')}</span>
             </div>
           </div>
           <div class="hero-right">
-            <div class="dep-clock">${nextTrain.departure || '--:--'}</div>
+            <div class="dep-clock">${escapeRenfeCard(nextTrain.departure || '--:--')}</div>
             ${delayTag}
           </div>
         </div>
@@ -431,14 +435,14 @@ class RenfeCercaniasCard extends HTMLElement {
           contentHtml += `
             <div class="train-row">
               <div class="train-row-left">
-                <span class="line-pill" style="${getLineBadgeStyle(t.line)}">${t.line || 'C'}</span>
+                <span class="line-pill" style="${getLineBadgeStyle(t.line)}">${escapeRenfeCard(t.line || 'C')}</span>
                 <div class="train-dest-info">
-                  <div class="train-dest-title">${t.headsign || 'Destino'}</div>
-                  <div class="train-sched-sub">Previsto ${t.scheduled || t.departure} ${delayPill}</div>
+                  <div class="train-dest-title">${escapeRenfeCard(t.headsign || 'Destino')}</div>
+                  <div class="train-sched-sub">Previsto ${escapeRenfeCard(t.scheduled || t.departure)} ${delayPill}</div>
                 </div>
               </div>
               <div class="train-row-right">
-                <div class="train-eta-badge">${t.departure}</div>
+                <div class="train-eta-badge">${escapeRenfeCard(t.departure)}</div>
                 <div style="font-size:0.75rem;color:var(--secondary-text-color,#757575);">en ${Math.round(t.minutes)} min</div>
               </div>
             </div>
@@ -463,10 +467,10 @@ class RenfeCercaniasCard extends HTMLElement {
               </svg>
             </div>
             <div class="header-text">
-              <h2>${title}</h2>
+              <h2>${escapeRenfeCard(title)}</h2>
               <div class="station-sub">
-                ${lineFilter ? `<span class="line-pill" style="${getLineBadgeStyle(lineFilter)}">${lineFilter}</span>` : ""}
-                <span>${stationLabel}</span>
+                ${lineFilter ? `<span class="line-pill" style="${getLineBadgeStyle(lineFilter)}">${escapeRenfeCard(lineFilter)}</span>` : ""}
+                <span>${escapeRenfeCard(stationLabel)}</span>
               </div>
             </div>
           </div>
@@ -476,7 +480,7 @@ class RenfeCercaniasCard extends HTMLElement {
 
         <div class="card-footer">
           <div><span class="pulse-dot"></span>En directo Renfe RT</div>
-          <div>${updatedAt ? `Act. ${updatedAt}` : ''} ${activeTrainsOnLine > 0 ? `· ${activeTrainsOnLine} trenes en línea` : ''}</div>
+          <div>${updatedAt ? `Act. ${escapeRenfeCard(updatedAt)}` : ''} ${activeTrainsOnLine > 0 ? `· ${escapeRenfeCard(activeTrainsOnLine)} trenes en línea` : ''}</div>
         </div>
       </ha-card>
     `;
@@ -558,18 +562,18 @@ class RenfeCercaniasCardEditor extends HTMLElement {
           <label>Entidad del Trayecto:</label>
           <select id="entity">
             <option value="">-- Selecciona un sensor --</option>
-            ${entities.map(e => `<option value="${e}" ${this._config.entity === e ? 'selected' : ''}>${this._hass.states[e].attributes.friendly_name || e}</option>`).join('')}
+            ${entities.map(e => `<option value="${escapeRenfeCard(e)}" ${this._config.entity === e ? 'selected' : ''}>${escapeRenfeCard(this._hass.states[e].attributes.friendly_name || e)}</option>`).join('')}
           </select>
         </div>
 
         <div class="form-row">
           <label>Título personalizado (opcional):</label>
-          <input type="text" id="name" value="${this._config.name || ''}" placeholder="Dejar vacío para nombre por defecto">
+          <input type="text" id="name" value="${escapeRenfeCard(this._config.name || '')}" placeholder="Dejar vacío para nombre por defecto">
         </div>
 
         <div class="form-row">
           <label>Máximo de trenes a mostrar:</label>
-          <input type="number" id="max_trains" min="1" max="10" value="${this._config.max_trains || 4}">
+          <input type="number" id="max_trains" min="1" max="10" value="${escapeRenfeCard(this._config.max_trains || 4)}">
         </div>
 
         <div class="checkbox-row">
@@ -598,8 +602,8 @@ class RenfeCercaniasCardEditor extends HTMLElement {
 }
 
 if (!customElements.get("renfe-cercanias-card")) {
-  customElements.define("renfe-cercanias-card", RenfeCercaniasCard);
+  if (!customElements.get("renfe-cercanias-card")) customElements.define("renfe-cercanias-card", RenfeCercaniasCard);
 }
 if (!customElements.get("renfe-cercanias-card-editor")) {
-  customElements.define("renfe-cercanias-card-editor", RenfeCercaniasCardEditor);
+  if (!customElements.get("renfe-cercanias-card-editor")) customElements.define("renfe-cercanias-card-editor", RenfeCercaniasCardEditor);
 }
