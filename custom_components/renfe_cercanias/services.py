@@ -45,6 +45,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
         async def _async_handle_explore(call) -> None:
             """Busca estacion/linea temporal y publica resultado para el Explorador."""
             domain = _get_running(hass)
+            request_id = object()
+            domain["explorer_request_id"] = request_id
             gtfs = domain[KEY_GTFS]
             coordinator = domain[KEY_COORDINATOR]
 
@@ -103,6 +105,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
             except Exception:
                 state["last_error"] = "explore_error"
 
+            if domain.get("explorer_request_id") is not request_id or domain.get(KEY_COORDINATOR) is not coordinator or not domain.get("loaded_entries"):
+                return
             hass.data[DOMAIN][KEY_EXPLORER] = state
             async_dispatcher_send(hass, SIGNAL_EXPLORER_UPDATED)
 
@@ -118,7 +122,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
         async def _async_handle_clear_explorer(call) -> None:
             """Limpia el estado del explorador temporal."""
-            _get_running(hass)
+            domain = _get_running(hass)
+            domain["explorer_request_id"] = object()
             hass.data[DOMAIN][KEY_EXPLORER] = {
                 "query": "",
                 "stop_id": None,

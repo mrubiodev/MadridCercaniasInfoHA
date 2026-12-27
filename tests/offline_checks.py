@@ -93,6 +93,33 @@ def gtfs_zip(stops=True):
     return out.getvalue()
 
 
+def timetable(rows, exceptions="", trips=None, calendar=None):
+    with zipfile.ZipFile(io.BytesIO(gtfs_zip())) as archive:
+        files = {name:archive.read(name).decode() for name in archive.namelist()}
+    files["stop_times.txt"] = "trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type\n" + rows
+    if trips is not None:
+        files["trips.txt"] = "route_id,service_id,trip_id,trip_headsign\n" + trips
+    if calendar is not None:
+        files["calendar.txt"] = "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"+calendar
+    if exceptions:
+        files["calendar_dates.txt"] = "service_id,date,exception_type\n"+exceptions
+    out = io.BytesIO()
+    with zipfile.ZipFile(out,"w") as archive:
+        for name,value in files.items(): archive.writestr(name,value)
+    return out.getvalue()
+
+
+def frozen(*args, fold=0):
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None): return cls(*args, tzinfo=tz, fold=fold)
+    return patch.object(co,"datetime",Frozen)
+
+
+def rt(*updates):
+    return co.RenfeRTCoordinator._parse_trip_updates({"entity":[{"tripUpdate":u} for u in updates]})
+
+
 class FakeHass:
     def __init__(self,directory):
         self.data={};self.urls=set();self.config=SimpleNamespace(path=lambda *args:str(Path(directory).joinpath(*args)))
@@ -172,6 +199,82 @@ class Offline(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ssl.SSLCertVerificationError):dl.download_gtfs('https://example.invalid/feed')
             self.assertEqual(build.return_value.open.call_count,1)
         with self.assertRaises(ValueError):dl.download_gtfs('http://example.invalid/feed')
+    def test_schedule_exceptions_extended_day_and_repeated_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g=co.RenfeGtfsManager(FakeHass(tmp))
+            rows="t1,28:10:00,28:10:00,A,0,0,0\nt1,28:20:00,28:20:00,B,1,0,0\nt1,28:30:00,28:30:00,B,2,0,0\nt2,04:12:00,04:12:00,A,0,0,0\nt2,04:20:00,04:20:00,B,1,0,0\n"
+            g._build_db_sync(timetable(rows,exceptions="day,20261228,2\n"));self.assertTrue(g._is_db_usable())
+            with frozen(2026,12,28,4,5):
+                trains=g._get_next_trains_sync('A','C1',6,{},'B')
+            self.assertEqual([(t['trip_id'],t['minutes'],t['service_date']) for t in trains],[('t1',5.0,'2026-12-27')])
+            g._build_db_sync(timetable(rows,exceptions="day,20261227,2\nday,20261228,1\n",calendar=""))
+            with frozen(2026,12,28,4,5):
+                trains=g._get_next_trains_sync('A','C1',6,{},'B')
+            self.assertEqual([(t['trip_id'],t['minutes']) for t in trains],[('t2',7.0)])
+
+    def test_dst_elapsed_time_both_transitions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g=co.RenfeGtfsManager(FakeHass(tmp))
+            g._build_db_sync(timetable("t1,03:10:00,03:10:00,A,0,0,0\nt1,03:20:00,03:20:00,B,1,0,0\n"))
+            # Spring Europe/Madrid: 01:55 CET -> 03:10 CEST = 15 elapsed minutes.
+            with frozen(2027,3,28,1,55):
+                t=g._get_next_trains_sync('A','C1',1,{},'B')[0]
+            self.assertEqual((t['minutes'],t['departure'],t['departure_time']),(15.0,'03:10','2027-03-28T03:10:00+02:00'))
+            # Autumn: second (standard-time) 02:05, first 02:05 is an hour earlier.
+            g._build_db_sync(timetable("t1,02:10:00,02:10:00,A,0,0,0\nt1,02:20:00,02:20:00,B,1,0,0\n"))
+            with frozen(2027,10,31,2,5,fold=1):
+                t=g._get_next_trains_sync('A','C1',1,{},'B')[0]
+            self.assertEqual((t['minutes'],t['departure_time']),(5.0,'2027-10-31T02:10:00+01:00'))
+
+    def test_rt_absolute_sequence_cancel_skip_no_data_and_date(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g=co.RenfeGtfsManager(FakeHass(tmp))
+            rows="t1,11:58:00,12:00:00,B,0,0,0\nt1,12:09:00,12:10:00,A,1,0,0\nt1,12:20:00,12:20:00,B,2,0,0\nt1,12:30:00,12:30:00,A,3,0,0\nt1,12:40:00,12:40:00,B,4,0,0\n"
+            g._build_db_sync(timetable(rows))
+            trip={"tripId":"t1","startDate":"20261227"}
+            ts=int(datetime(2026,12,27,12,3,tzinfo=co._TZ_MADRID).timestamp())
+            update={"trip":trip,"stopTimeUpdate":[{"stopSequence":0,"departure":{"time":str(ts),"delay":999}},{"stopSequence":3,"scheduleRelationship":"NO_DATA"},{"stopSequence":4,"scheduleRelationship":"SKIPPED"}]}
+            with frozen(2026,12,27,12,5):
+                trains=g._get_next_trains_sync('A','C1',8,rt(update),'B')
+                self.assertEqual([(t['minutes'],t['delay_min'],t['has_realtime']) for t in trains],[(8.0,3.0,True)])
+                self.assertEqual(g._get_next_trains_sync('A','C1',8,rt({"trip":{**trip,"scheduleRelationship":3}}),'B'),[])
+                only_ambiguous=rt({"trip":trip,"stopTimeUpdate":[{"stopId":"A","departure":{"delay":600}}]})
+                self.assertEqual([t['has_realtime'] for t in g._get_next_trains_sync('A','C1',8,only_ambiguous)],[False,False])
+                arrival=int(datetime(2026,12,27,12,1,tzinfo=co._TZ_MADRID).timestamp())
+                arr_only=rt({"trip":trip,"stopTimeUpdate":[{"stopSequence":0,"arrival":{"time":str(arrival)}}]})
+                self.assertEqual(g._get_next_trains_sync('A','C1',1,arr_only)[0]['delay_min'],3.0)
+            with frozen(2026,12,28,12,5):
+                t=g._get_next_trains_sync('A','C1',1,rt(update),'B')[0]
+            self.assertFalse(t['has_realtime']);self.assertEqual(t['minutes'],5.0)
+
+    def test_cache_invalid_rows_permissions_and_positions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g=co.RenfeGtfsManager(FakeHass(tmp))
+            rows="t1,12:00:00,12:00:00,A,0,1,0\nt1,12:20:00,12:20:00,B,1,0,0\nt2,12:15:00,12:15:00,A,0,0,0\nt2,12:20:00,12:20:00,B,1,0,1\n"
+            g._build_db_sync(timetable(rows)); old=Path(g._db_path).read_bytes()
+            with self.assertRaises(ValueError):g._build_db_sync(timetable("missing,12:15:00,12:15:00,A,0,0,0\n"))
+            self.assertEqual(Path(g._db_path).read_bytes(),old);self.assertEqual(list(Path(g._db_path).parent.glob('gtfs-*.tmp')),[])
+            with frozen(2026,12,27,12,5):self.assertEqual(g._get_next_trains_sync('A','C1',8,{},'B'),[])
+        positions=co.RenfeRTCoordinator._parse_positions({"entity":[{"vehicle":{"position":{"latitude":"bad","longitude":2}}},{"vehicle":{"position":{"latitude":91,"longitude":2}}},{"vehicle":{"position":{"latitude":"40.5","longitude":"-3.5","speed":"3"},"trip":{"trip_id":"synthetic"}}}]})
+        self.assertEqual(len(positions),1);self.assertEqual((positions[0]['lat'],positions[0]['speed_kmh'],positions[0]['trip_id']),(40.5,10.8,'synthetic'))
+
+    async def test_explore_latest_request_wins_after_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h=FakeHass(tmp);await async_setup(h,{})
+            started=asyncio.Event();finish=asyncio.Event()
+            async def search(query,limit):
+                if query=='slow':started.set();await finish.wait()
+                return [{'stop_id':query,'name':query}]
+            g=MagicMock(search_stops=search,get_stop_nuclei=lambda _:['10'],get_next_trains=AsyncMock(return_value=[]))
+            domain=h.data[DOMAIN];domain['loaded_entries']={'a'};domain[KEY_COORDINATOR]=MagicMock(data={});domain['gtfs']=g
+            from custom_components.renfe_cercanias.const import KEY_GTFS, KEY_EXPLORER
+            domain[KEY_GTFS]=g
+            explore=h.services.handlers['explore'];clear=h.services.handlers['clear_explorer']
+            one=asyncio.create_task(explore(SimpleNamespace(data={'query':'slow'})));await started.wait()
+            await explore(SimpleNamespace(data={'query':'new'})); self.assertEqual(domain[KEY_EXPLORER]['stop_id'],'new')
+            await clear(SimpleNamespace(data={}));finish.set();await one
+            self.assertIsNone(domain[KEY_EXPLORER]['stop_id'])
+
     def test_metadata_and_translations_brand(self):
         root=ROOT/'custom_components/renfe_cercanias';manifest=json.loads((root/'manifest.json').read_text(encoding='utf-8'));self.assertEqual(manifest['version'],'26.12.270');self.assertEqual(list(manifest),['domain','name']+sorted(set(manifest)-{'domain','name'}));self.assertEqual(manifest['requirements'],[])
         self.assertEqual(set(json.loads((root/'translations/en.json').read_text(encoding='utf-8'))),set(json.loads((root/'translations/es.json').read_text(encoding='utf-8'))))

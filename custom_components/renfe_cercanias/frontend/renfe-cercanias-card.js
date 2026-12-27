@@ -125,7 +125,8 @@ class RenfeCercaniasCard extends HTMLElement {
     const destName = attrs.destination_name || null;
     const lineFilter = attrs.line_filter && attrs.line_filter !== "todas" ? attrs.line_filter : null;
     const isActive = attrs.is_active !== false;
-    const trains = attrs.trains || [];
+    const available = stateObj.state !== "unavailable";
+    const trains = available && isActive && Array.isArray(attrs.trains) ? attrs.trains.filter(t => t && typeof t === "object" && Number.isFinite(t.minutes)) : [];
     const trainsCount = attrs.trains_count !== undefined ? attrs.trains_count : trains.length;
     const updatedAt = attrs.updated_at || "";
     const activeWindow = attrs.active_window || "";
@@ -377,7 +378,7 @@ class RenfeCercaniasCard extends HTMLElement {
     }
 
     if (trains.length === 0) {
-      const emptyMsg =
+      const emptyMsg = !available ? "Datos no disponibles. Esperando actualización." :
         attrs.mode === "explorer" && !attrs.stop_id
           ? "Sin estación seleccionada en el Explorador. Selecciona un trayecto configurado o busca una estación desde el panel."
           : "No hay trenes próximos programados o en circulación en este momento.";
@@ -391,7 +392,9 @@ class RenfeCercaniasCard extends HTMLElement {
       // Hero next train
       const delay = nextTrain.delay_min || 0;
       let delayTag = `<span class="delay-tag delay-ontime">En hora</span>`;
-      if (delay > 0) {
+      if (nextTrain.has_realtime === false) {
+        delayTag = `<span class="delay-tag">Solo horario</span>`;
+      } else if (delay > 0) {
         delayTag = `<span class="delay-tag delay-late">+${Math.round(delay)} min</span>`;
       } else if (delay < 0) {
         delayTag = `<span class="delay-tag delay-early">${Math.round(delay)} min</span>`;
@@ -479,7 +482,7 @@ class RenfeCercaniasCard extends HTMLElement {
         ${contentHtml}
 
         <div class="card-footer">
-          <div><span class="pulse-dot"></span>En directo Renfe RT</div>
+          <div>${available ? `<span class="pulse-dot"></span>Renfe RT` : "Sin conexión"}</div>
           <div>${updatedAt ? `Act. ${escapeRenfeCard(updatedAt)}` : ''} ${activeTrainsOnLine > 0 ? `· ${escapeRenfeCard(activeTrainsOnLine)} trenes en línea` : ''}</div>
         </div>
       </ha-card>

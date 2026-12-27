@@ -599,6 +599,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
     const addList = (list) => {
       if (!Array.isArray(list)) return;
       list.forEach(p => {
+        if (!p || typeof p !== "object" || !Number.isFinite(p.lat) || !Number.isFinite(p.lon) || Math.abs(p.lat) > 90 || Math.abs(p.lon) > 180) return;
         const key = p.trip_id || `${p.lat}_${p.lon}_${p.label}`;
         if (!seenTrips.has(key)) {
           seenTrips.add(key);
@@ -610,7 +611,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
     // 1. Si hay entidad específica configurada
     if (this._config.entity && this._hass.states[this._config.entity]) {
       const st = this._hass.states[this._config.entity];
-      if (st.attributes?.positions) {
+      if (st.state !== "unavailable" && st.attributes?.positions) {
         addList(st.attributes.positions);
       }
     }
@@ -622,7 +623,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
       Object.values(this._hass.states).find(
         (s) => s.entity_id.startsWith("sensor.") && s.attributes?.mode === "explorer"
       );
-    if (explorerState?.attributes?.positions) {
+    if (explorerState?.state !== "unavailable" && explorerState?.attributes?.positions) {
       addList(explorerState.attributes.positions);
     }
 
@@ -632,7 +633,7 @@ class RenfeCercaniasMapCard extends HTMLElement {
       const ent = this._hass.states[eid];
       const attrs = ent?.attributes || {};
       if (
-        Array.isArray(attrs.positions) &&
+        ent?.state !== "unavailable" && Array.isArray(attrs.positions) &&
         (attrs.journey_name !== undefined ||
           attrs.mode === "explorer" ||
           eid.startsWith("sensor.renfe_cercanias") ||

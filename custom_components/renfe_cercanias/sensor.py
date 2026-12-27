@@ -328,7 +328,11 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
             attrs["next_headsign"] = first.get("headsign")
             attrs["next_delay_min"] = delay
 
-            if delay > 0:
+            attrs["next_has_realtime"] = first.get("has_realtime", True)
+            if not attrs["next_has_realtime"]:
+                attrs["next_delay_min"] = None
+                attrs["next_delay_text"] = "Sin datos en directo"
+            elif delay > 0:
                 attrs["next_delay_text"] = f"+{delay} min"
             elif delay < 0:
                 attrs["next_delay_text"] = f"{delay} min"
@@ -337,7 +341,7 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
 
             now_mad = datetime.now(_TZ_MADRID)
             dep_dt = (now_mad.astimezone(timezone.utc) + timedelta(minutes=diff_min)).astimezone(_TZ_MADRID)
-            attrs["next_departure_time"] = dep_dt.isoformat()
+            attrs["next_departure_time"] = first.get("departure_time") or dep_dt.isoformat()
 
             attrs["next_train_summary"] = (
                 f"{first.get('line', '')} a {first.get('headsign', '')} "
@@ -350,7 +354,7 @@ class RenfeJourneySensor(CoordinatorEntity[dict[str, Any]], SensorEntity):
                 attrs["second_line"] = second.get("line")
                 attrs["second_headsign"] = second.get("headsign")
                 attrs["second_minutes"] = second.get("minutes")
-                attrs["second_delay_min"] = second.get("delay_min", 0.0)
+                attrs["second_delay_min"] = second.get("delay_min", 0.0) if second.get("has_realtime", True) else None
 
         return attrs
 

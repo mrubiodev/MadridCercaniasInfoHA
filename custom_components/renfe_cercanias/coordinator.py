@@ -10,9 +10,12 @@ import logging
 import os
 import re
 import sqlite3
+import tempfile
 import unicodedata
 import zipfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
+import math
 from typing import Any
 
 from zoneinfo import ZoneInfo
@@ -21,6 +24,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .secure_download import download_gtfs
+from .realtime import TripUpdate, parse_trip_updates, prediction, resolve_updates, mapping, items, field
 from .const import (
     DEFAULT_NUCLEUS,
     DOMAIN,
@@ -76,19 +80,28 @@ class RenfeGtfsManager:
         if not os.path.exists(self._db_path):
             return False
         try:
-            conn = sqlite3.connect(self._db_path)
-            c = conn.cursor()
-            c.execute("SELECT COUNT(1) FROM stops")
-            count = int(c.fetchone()[0])
-            if count <= 0:
-                conn.close()
-                return False
-            c.execute("SELECT 1 FROM stop_times WHERE stop_sequence > 0 LIMIT 1")
-            has_seq = c.fetchone() is not None
-            conn.close()
-            return has_seq
-        except Exception:
+            with contextlib.closing(sqlite3.connect(self._db_path)) as conn:
+                return self._validate_catalog(conn)
+        except sqlite3.Error:
             return False
+
+    @staticmethod
+    def _validate_catalog(conn):
+        # A stops-only or orphaned table is not a usable timetable.
+        rows = conn.execute("""SELECT st.departure_time FROM stop_times st
+            JOIN trips t ON t.trip_id=st.trip_id
+            JOIN routes r ON r.route_id=t.route_id
+            JOIN stops s ON s.stop_id=st.stop_id
+            WHERE st.stop_sequence >= 0 AND
+              (EXISTS (SELECT 1 FROM calendar c WHERE c.service_id=t.service_id)
+              OR EXISTS (SELECT 1 FROM calendar_dates d WHERE d.service_id=t.service_id AND d.exception_type=1))""")
+        for (dep,) in rows:
+            try:
+                RenfeGtfsManager._gtfs_time_to_secs(dep)
+                return True
+            except (ValueError,TypeError):
+                continue
+        return False
 
     def get_cache_status(self) -> dict[str, Any]:
         """Devuelve estado de la cache GTFS local para diagnostico."""
@@ -118,7 +131,7 @@ class RenfeGtfsManager:
             status["stops_count"] = int(c.fetchone()[0])
             conn.close()
 
-            status["usable"] = status["stops_count"] > 0
+            status["usable"] = self._is_db_usable()
         except Exception:
             _LOGGER.exception("Error leyendo estado de cache GTFS")
 
@@ -129,7 +142,7 @@ class RenfeGtfsManager:
         async with self._lock:
             _LOGGER.info("Forzando refresco manual de GTFS estatico...")
             zip_bytes = await self.hass.async_add_executor_job(self._download_sync)
-            await self.hass.async_add_executor_job(self._build_db_sync, zip_bytes)
+            await self._async_build_db(zip_bytes)
             _LOGGER.info("Refresco manual GTFS completado: %s", self._db_path)
 
     async def ensure_gtfs(self) -> None:
@@ -141,7 +154,7 @@ class RenfeGtfsManager:
             _LOGGER.info("Descargando GTFS estatico de Renfe...")
             try:
                 zip_bytes = await self.hass.async_add_executor_job(self._download_sync)
-                await self.hass.async_add_executor_job(self._build_db_sync, zip_bytes)
+                await self._async_build_db(zip_bytes)
             except Exception:
                 if usable:
                     _LOGGER.warning("No se pudo actualizar GTFS; se conserva el catálogo local existente")
@@ -149,19 +162,27 @@ class RenfeGtfsManager:
                 raise
             _LOGGER.info("GTFS cargado en SQLite: %s", self._db_path)
 
+    async def _async_build_db(self, zip_bytes):
+        # Executor cancellation is cooperative only for the awaiting coroutine.
+        # Keep the refresh lock until a started atomic replacement finishes.
+        job = asyncio.ensure_future(self.hass.async_add_executor_job(self._build_db_sync, zip_bytes))
+        try:
+            await asyncio.shield(job)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await job
+            raise
+
     def _download_sync(self) -> bytes:
         return download_gtfs(GTFS_STATIC_URL)
 
     def _build_db_sync(self, zip_bytes: bytes) -> None:
         """Construye la BD SQLite a partir del zip GTFS."""
         os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
-        tmp_path = self._db_path + ".tmp"
-        # Eliminar tmp anterior si quedó bloqueado (Windows)
-        if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+        # A cancelled executor await does not cancel its thread. Unique temporary
+        # files prevent concurrent rebuilds corrupting another writer's database.
+        fd, tmp_path = tempfile.mkstemp(prefix="gtfs-", suffix=".tmp", dir=os.path.dirname(self._db_path))
+        os.close(fd)
         conn = sqlite3.connect(tmp_path)
         try:
             c = conn.cursor()
@@ -247,32 +268,40 @@ class RenfeGtfsManager:
                     trip_id TEXT,
                     departure_time TEXT,
                     stop_id TEXT,
-                    stop_sequence INTEGER
+                    stop_sequence INTEGER,
+                    arrival_time TEXT,
+                    pickup_type INTEGER,
+                    drop_off_type INTEGER
                 )"""
                 )
                 with self._iter_gtfs_csv(zf, "stop_times.txt") as reader:
                     _LOGGER.debug("stop_times.txt fields: %s", reader.fieldnames)
-                    batch: list[tuple[str, str, str, int]] = []
+                    batch: list[tuple[str, str, str, int, str, int, int]] = []
                     for row in reader:
                         trip_id = (row.get("trip_id") or "").strip()
                         stop_id_val = (row.get("stop_id") or "").strip()
                         if not trip_id or not stop_id_val:
                             continue
                         dep = (row.get("departure_time") or row.get("arrival_time") or "").strip()
-                        seq_raw = (row.get("stop_sequence") or row.get("stop_seq") or "0").strip()
+                        seq_raw = (row.get("stop_sequence") or row.get("stop_seq") or "").strip()
+                        if not seq_raw.isascii() or not seq_raw.isdigit():
+                            continue
                         batch.append(
                             (
                                 trip_id,
                                 dep,
                                 stop_id_val,
-                                int(seq_raw) if seq_raw.isdigit() else 0,
+                                int(seq_raw),
+                                (row.get("arrival_time") or dep).strip(),
+                                int(row.get("pickup_type") or 0),
+                                int(row.get("drop_off_type") or 0),
                             )
                         )
                         if len(batch) >= GTFS_BATCH_SIZE:
-                            c.executemany("INSERT INTO stop_times VALUES (?,?,?,?)", batch)
+                            c.executemany("INSERT INTO stop_times VALUES (?,?,?,?,?,?,?)", batch)
                             batch.clear()
                     if batch:
-                        c.executemany("INSERT INTO stop_times VALUES (?,?,?,?)", batch)
+                        c.executemany("INSERT INTO stop_times VALUES (?,?,?,?,?,?,?)", batch)
                 c.execute("CREATE INDEX IF NOT EXISTS idx_st_stop ON stop_times(stop_id)")
                 c.execute("CREATE INDEX IF NOT EXISTS idx_st_trip ON stop_times(trip_id)")
                 c.execute("CREATE INDEX IF NOT EXISTS idx_st_trip_stop_seq ON stop_times(trip_id, stop_id, stop_sequence)")
@@ -340,16 +369,15 @@ class RenfeGtfsManager:
                     "CREATE INDEX IF NOT EXISTS idx_cd ON calendar_dates(service_id,date)"
                 )
 
-            c.execute("SELECT 1 FROM stops LIMIT 1")
-            if c.fetchone() is None:
-                raise ValueError("GTFS does not contain stations")
-            c.execute("SELECT 1 FROM stop_times WHERE stop_sequence > 0 LIMIT 1")
-            if c.fetchone() is None:
-                raise ValueError("GTFS does not contain valid stop times")
+            if not self._validate_catalog(conn):
+                raise ValueError("GTFS does not contain a usable timetable")
             conn.commit()
+            conn.close()
+            os.replace(tmp_path, self._db_path)
         finally:
             conn.close()
-        os.replace(tmp_path, self._db_path)
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
 
     async def search_stops(self, query: str, limit: int | None = 60) -> list[dict[str, Any]]:
         """Busca paradas por nombre parcial o devuelve catalogo completo."""
@@ -479,7 +507,6 @@ class RenfeGtfsManager:
                   AND st2.stop_id != st.stop_id
                   AND (
                     st2.stop_sequence > st.stop_sequence
-                    OR (st2.stop_sequence = st.stop_sequence AND st2.departure_time > st.departure_time)
                   )
                 ORDER BY s.stop_name
                 """,
@@ -574,7 +601,7 @@ class RenfeGtfsManager:
         stop_id: str,
         line: str | None,
         n: int,
-        trip_updates: dict[str, dict[str, int]],
+        trip_updates: dict[str, list[TripUpdate]],
         destination_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Calcula proximas salidas aplicando retrasos RT.
@@ -597,7 +624,7 @@ class RenfeGtfsManager:
         stop_id: str,
         line: str | None,
         n: int,
-        trip_updates: dict[str, dict[str, int]],
+        trip_updates: dict[str, list[TripUpdate]],
         destination_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Obtiene proximos trenes con filtro opcional de parada destino.
@@ -607,15 +634,19 @@ class RenfeGtfsManager:
         tz = _TZ_MADRID
         now_mad = datetime.now(tz)
         today = now_mad.date()
-        now_secs = now_mad.hour * 3600 + now_mad.minute * 60 + now_mad.second
-
+        now_epoch = now_mad.timestamp()
         conn = sqlite3.connect(self._db_path)
         try:
-            today_services = self._active_services(conn, today)
-            tomorrow = today + timedelta(days=1)
-            tomorrow_services = self._active_services(conn, tomorrow) if now_mad.hour >= 21 else set()
-            yesterday = today - timedelta(days=1)
-            yesterday_services = self._active_services(conn, yesterday) if now_mad.hour < 4 else set()
+            @lru_cache(maxsize=32)
+            def active(day):
+                return self._active_services(conn, day)
+
+            @lru_cache(maxsize=32)
+            def start_epoch(day):
+                # GTFS schedule time is measured from local noon minus 12
+                # elapsed hours. This is not wall-clock midnight on DST days.
+                noon = datetime(day.year, day.month, day.day, 12, tzinfo=tz)
+                return noon.timestamp() - 43200
             c = conn.cursor()
 
             clean_line = (line or "").strip().upper()
@@ -625,82 +656,116 @@ class RenfeGtfsManager:
                 else ""
             )
 
-            # Optimización: Filtrar destino en la misma consulta SQL (JOIN) en vez de N+1 queries
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(stop_times)")}
+            boarding_filter = "AND COALESCE(st.pickup_type,0) != 1" if "pickup_type" in columns else ""
+            dropoff_filter = "AND COALESCE(dest.drop_off_type,0) != 1" if "drop_off_type" in columns else ""
+            # EXISTS avoids duplicating the boarding event when a circular
+            # trip visits the destination more than once. Sequence is numeric.
+            destination_filter = f"""
+                AND EXISTS (SELECT 1 FROM stop_times AS dest
+                WHERE dest.trip_id = st.trip_id AND dest.stop_id = ?
+                AND dest.stop_sequence > st.stop_sequence {dropoff_filter})
+            """ if destination_id else ""
+            sql = f"""
+                SELECT st.trip_id, st.departure_time, r.route_short_name,
+                       t.trip_headsign, t.service_id, st.stop_sequence
+                FROM stop_times st
+                JOIN trips t ON st.trip_id = t.trip_id
+                JOIN routes r ON t.route_id = r.route_id
+                WHERE st.stop_id = ? {line_filter} {boarding_filter} {destination_filter}
+            """
+            params: list[Any] = [stop_id]
+            if clean_line:
+                params.extend([clean_line, f"{clean_line}[A-Z]*"])
             if destination_id:
-                sql = f"""
-                SELECT st.trip_id, st.departure_time,
-                       r.route_short_name, t.trip_headsign, t.service_id
-                FROM stop_times st
-                JOIN trips t ON st.trip_id = t.trip_id
-                JOIN routes r ON t.route_id = r.route_id
-                JOIN stop_times st_dest ON st.trip_id = st_dest.trip_id
-                     AND st_dest.stop_id = ?
-                     AND (
-                       st_dest.stop_sequence > st.stop_sequence
-                       OR (st_dest.stop_sequence = st.stop_sequence AND st_dest.departure_time > st.departure_time)
-                     )
-                WHERE st.stop_id = ? {line_filter}
-                ORDER BY st.departure_time
-                """
-                params: list[Any] = [destination_id, stop_id]
-                if clean_line:
-                    params.extend([clean_line, f"{clean_line}[A-Z]*"])
-            else:
-                sql = f"""
-                SELECT st.trip_id, st.departure_time,
-                       r.route_short_name, t.trip_headsign, t.service_id
-                FROM stop_times st
-                JOIN trips t ON st.trip_id = t.trip_id
-                JOIN routes r ON t.route_id = r.route_id
-                WHERE st.stop_id = ? {line_filter}
-                ORDER BY st.departure_time
-                """
-                params = [stop_id]
-                if clean_line:
-                    params.extend([clean_line, f"{clean_line}[A-Z]*"])
+                params.append(destination_id)
+            rows = conn.execute(sql, params).fetchall()
 
-            c.execute(sql, params)
-            rows = c.fetchall()
+            has_arrival = "arrival_time" in columns
+            arrival_column = "arrival_time" if has_arrival else "NULL"
 
-            trains: list[dict[str, Any]] = []
-            for trip_id, dep_time, route, headsign, svc_id in rows:
-                if not dep_time:
+            @lru_cache(maxsize=1024)
+            def trip_rows(trip_id):
+                result = []
+                for seq, sid, dep, arr in conn.execute(
+                    f"SELECT stop_sequence,stop_id,departure_time,{arrival_column} FROM stop_times WHERE trip_id=? ORDER BY stop_sequence", (trip_id,)):
+                    try:
+                        dep_secs = self._gtfs_time_to_secs(dep)
+                        try:
+                            arr_secs = self._gtfs_time_to_secs(arr)
+                        except (TypeError, ValueError, AttributeError):
+                            arr_secs = None
+                        result.append((seq, sid, dep_secs, arr_secs))
+                    except (ValueError, TypeError):
+                        continue
+                return result
+
+            trains = []
+            seen = set()
+            for trip_id, dep_time, route, headsign, svc_id, sequence in rows:
+                try:
+                    sched_secs = self._gtfs_time_to_secs(dep_time)
+                except (ValueError, TypeError):
                     continue
-
-                sched_secs = self._gtfs_time_to_secs(dep_time)
-                trip_delays = trip_updates.get(trip_id, {})
-                delay_secs = trip_delays.get(stop_id, trip_delays.get("__trip_delay__", 0))
-                real_secs = sched_secs + delay_secs
-                # A daily service ID can be active on all three days. Consider
-                # each applicable timetable date instead of short-circuiting on today.
-                offsets = []
-                if svc_id in today_services:
-                    offsets.append(0)
-                if now_mad.hour >= 21 and sched_secs < 14400 and svc_id in tomorrow_services:
-                    offsets.append(86400)
-                if now_mad.hour < 4 and sched_secs >= 86400 and svc_id in yesterday_services:
-                    offsets.append(-86400)
-                diffs = [real_secs - now_secs + offset for offset in offsets]
-                valid = [diff for diff in diffs if -60 <= diff <= 10800]
-                if not valid:
-                    continue
-                diff = min(valid)
-
-                trains.append(
-                    {
-                        "_diff": diff,
-                        "trip_id": trip_id,
-                        "line": route,
-                        "headsign": headsign or "",
-                        "scheduled": dep_time[:5],
-                        "delay_min": round(delay_secs / 60, 1),
-                        "minutes": max(0.0, round(diff / 60, 1)),
-                        "departure": (
-                            now_mad + timedelta(seconds=max(0, diff))
-                        ).strftime("%H:%M"),
-                    }
-                )
-
+                # Each service date owns its trip instance, including >=24h.
+                # Select the service date around this scheduled elapsed offset,
+                # plus adjacent dates to cover next departures and delays.
+                center = today - timedelta(days=sched_secs // 86400)
+                service_days = {center + timedelta(days=i) for i in (-1, 0, 1)}
+                records = trip_updates.get(trip_id, [])
+                dated = {r.service_date: r for r in records if r.service_date}
+                undated = next((r for r in records if not r.service_date), None)
+                for key in dated:
+                    try:
+                        service_days.add(date(int(key[:4]), int(key[4:6]), int(key[6:8])))
+                    except ValueError:
+                        continue
+                days = sorted(day for day in service_days if svc_id in active(day))
+                # Unscoped updates must not spill onto another day's occurrence.
+                # Absolute timestamps identify the closest scheduled instance;
+                # otherwise use the nearest scheduled boarding time.
+                stop_rows = trip_rows(trip_id) if records else []
+                anchor_day = None
+                if undated and days:
+                    resolved = resolve_updates(undated, stop_rows)
+                    anchors = [(item.departure_time, secs) for seq, _, secs, _ in stop_rows
+                               if (item := resolved.get(seq)) and item.departure_time is not None]
+                    def distance(day):
+                        base = start_epoch(day)
+                        return min((abs(ts - (base + secs)) for ts, secs in anchors), default=abs(now_epoch - (base + sched_secs)))
+                    anchor_day = min(days, key=distance)
+                for day in days:
+                    update = dated.get(day.strftime("%Y%m%d"))
+                    if update is None and day == anchor_day:
+                        update = undated
+                    if update and update.relationship in {"CANCELED", "CANCELLED", "DELETED"}:
+                        continue
+                    base = start_epoch(day)
+                    delay_secs, has_rt, skipped = prediction(update, stop_rows, sequence, base)
+                    if sequence in skipped:
+                        continue
+                    if destination_id and skipped:
+                        destinations = conn.execute(f"SELECT dest.stop_sequence FROM stop_times dest WHERE dest.trip_id=? AND dest.stop_id=? AND dest.stop_sequence>? {dropoff_filter}", (trip_id,destination_id,sequence))
+                        if not any(seq not in skipped for (seq,) in destinations):
+                            continue
+                    scheduled_epoch = base + sched_secs
+                    actual_epoch = scheduled_epoch + delay_secs
+                    diff = actual_epoch - now_epoch
+                    if not -60 <= diff <= 10800:
+                        continue
+                    identity = (trip_id, day, sequence)
+                    if identity in seen:
+                        continue
+                    seen.add(identity)
+                    planned = datetime.fromtimestamp(scheduled_epoch, tz)
+                    actual = datetime.fromtimestamp(actual_epoch, tz)
+                    trains.append({
+                        "_diff": diff, "trip_id": trip_id, "service_date": day.isoformat(),
+                        "line": route, "headsign": headsign or "", "scheduled": planned.strftime("%H:%M"),
+                        "delay_min": round(delay_secs / 60, 1), "has_realtime": has_rt,
+                        "minutes": max(0.0, round(diff / 60, 1)), "departure": actual.strftime("%H:%M"),
+                        "departure_time": actual.isoformat(),
+                    })
             trains.sort(key=lambda item: item["_diff"])
             trains = trains[:n]
             for item in trains:
@@ -738,8 +803,13 @@ class RenfeGtfsManager:
     @staticmethod
     def _gtfs_time_to_secs(raw_time: str) -> int:
         """Convierte HH:MM:SS GTFS a segundos desde medianoche."""
-        h, m, s = raw_time.split(":")
-        return int(h) * 3600 + int(m) * 60 + int(s)
+        if not isinstance(raw_time, str):
+            raise ValueError("Invalid GTFS time")
+        h, m, s = map(int, raw_time.split(":"))
+        # Bounded by Python date arithmetic and reasonable transit service duration.
+        if not (0 <= h < 168 and 0 <= m < 60 and 0 <= s < 60):
+            raise ValueError("Invalid GTFS time")
+        return h * 3600 + m * 60 + s
 
     @staticmethod
     def _active_services(conn: sqlite3.Connection, today: date) -> set[str]:
@@ -811,57 +881,25 @@ class RenfeRTCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
             resp.raise_for_status()
-            return await resp.json(content_type=None)
+            # Reject non-feed JSON and cap response size before decoding.
+            chunks = bytearray()
+            async for chunk in resp.content.iter_chunked(65536):
+                chunks.extend(chunk)
+                if len(chunks) > 16 * 1024 * 1024:
+                    raise ValueError("GTFS-RT exceeds response limit")
+            import json
+            data = json.loads(chunks)
+            if not isinstance(data, dict) or not ("entity" in data or "header" in data) or ("entity" in data and not isinstance(data["entity"], list)):
+                raise ValueError("Invalid GTFS-RT JSON envelope")
+            return data
 
-    @staticmethod
-    def _parse_trip_updates(data: dict[str, Any]) -> dict[str, dict[str, int]]:
-        delays: dict[str, dict[str, int]] = {}
-        for entity in data.get("entity") or []:
-            if not isinstance(entity, dict):
-                continue
-
-            trip_update = entity.get("tripUpdate") or entity.get("trip_update") or {}
-            if not isinstance(trip_update, dict):
-                continue
-
-            trip = trip_update.get("trip") or {}
-            if not isinstance(trip, dict):
-                continue
-
-            trip_id = str(trip.get("tripId") or trip.get("trip_id") or "").strip()
-            if not trip_id:
-                continue
-
-            stop_delays: dict[str, int] = {}
-            trip_level_delay = trip_update.get("delay")
-            if isinstance(trip_level_delay, (int, float)):
-                stop_delays["__trip_delay__"] = int(trip_level_delay)
-
-            for stop_update in trip_update.get("stopTimeUpdate") or trip_update.get("stop_time_update") or []:
-                if not isinstance(stop_update, dict):
-                    continue
-
-                stop_id = str(stop_update.get("stopId") or stop_update.get("stop_id") or "").strip()
-                dep_or_arr = stop_update.get("departure") or stop_update.get("arrival") or {}
-                if not isinstance(dep_or_arr, dict):
-                    dep_or_arr = {}
-                if stop_id:
-                    delay_val = dep_or_arr.get("delay")
-                    if isinstance(delay_val, (int, float)):
-                        stop_delays[stop_id] = int(delay_val)
-                    elif "__trip_delay__" in stop_delays:
-                        stop_delays[stop_id] = stop_delays["__trip_delay__"]
-
-            if stop_delays:
-                delays[trip_id] = stop_delays
-
-        return delays
+    _parse_trip_updates = staticmethod(parse_trip_updates)
 
     @staticmethod
     def _parse_positions(data: dict[str, Any]) -> list[dict[str, Any]]:
         vehicles: list[dict[str, Any]] = []
-        for entity in data.get("entity") or []:
-            if not isinstance(entity, dict):
+        for entity in items(mapping(data).get("entity")):
+            if not isinstance(entity, dict) or field(entity, "isDeleted", "is_deleted") is True:
                 continue
 
             vehicle_data = entity.get("vehicle") or {}
@@ -881,19 +919,29 @@ class RenfeRTCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             lat = position.get("latitude")
             lon = position.get("longitude")
-            if lat is None or lon is None:
+            try:
+                lat, lon = float(lat), float(lon)
+                if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                    continue
+            except (TypeError, ValueError, OverflowError):
                 continue
+            try:
+                speed = float(position.get("speed") or 0)
+                if not math.isfinite(speed) or speed < 0:
+                    speed = 0
+            except (TypeError, ValueError, OverflowError):
+                speed = 0
 
             vehicles.append(
                 {
-                    "trip_id": trip.get("tripId", ""),
-                    "route_id": trip.get("routeId", ""),
+                    "trip_id": str(field(trip, "tripId", "trip_id") or ""),
+                    "route_id": str(field(trip, "routeId", "route_id") or ""),
                     "label": vehicle_meta.get("label", ""),
                     "lat": lat,
                     "lon": lon,
-                    "speed_kmh": round((position.get("speed") or 0) * 3.6, 1),
-                    "status": vehicle_data.get("currentStatus", ""),
-                    "stop_id": vehicle_data.get("stopId", ""),
+                    "speed_kmh": round(speed * 3.6, 1),
+                    "status": field(vehicle_data, "currentStatus", "current_status") or "",
+                    "stop_id": field(vehicle_data, "stopId", "stop_id") or "",
                 }
             )
 
