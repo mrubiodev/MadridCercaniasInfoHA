@@ -1,3 +1,8 @@
 pytest-homeassistant==2026.12.3
 home-assistant-frontend==20261125.7
 Pillow==13.0.0
+# Core 2026.12.3 bluetooth manifest pins: required by the official pytest fixture
+# even though this integration uses no Bluetooth. Latest habluetooth 10 removed recover_adapter.
+bleak==3.0.2
+bluetooth-auto-recovery==1.6.4
+habluetooth==7.2.1
