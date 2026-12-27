@@ -139,4 +139,3 @@ def async_setup_services(hass: HomeAssistant) -> None:
             _async_handle_clear_explorer,
             schema=vol.Schema({}),
         )
-

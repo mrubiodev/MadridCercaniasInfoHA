@@ -76,7 +76,7 @@ def install_doubles():
     module('homeassistant.helpers.selector',BooleanSelector=selector,NumberSelector=selector,NumberSelectorConfig=lambda **kw:kw,NumberSelectorMode=SimpleNamespace(BOX='box'),SelectOptionDict=dict,SelectSelector=selector,SelectSelectorConfig=lambda **kw:kw,SelectSelectorMode=SimpleNamespace(DROPDOWN='dropdown'),TextSelector=selector,TextSelectorConfig=lambda **kw:kw,TextSelectorType=SimpleNamespace(TEXT='text'))
 
 install_doubles()
-from custom_components.renfe_cercanias import async_setup, async_setup_entry, async_unload_entry, DOMAIN, KEY_COORDINATOR
+from custom_components.renfe_cercanias import async_setup, async_setup_entry, async_unload_entry, DOMAIN, KEY_COORDINATOR, KEY_EXPLORER_OWNER_ENTRY, KEY_EXPLORER_ENTITY_CREATED
 from custom_components.renfe_cercanias import coordinator as co, config_flow as cf, secure_download as dl, sensor as se
 
 
@@ -122,6 +122,22 @@ class Offline(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await async_unload_entry(h,a));self.assertEqual(len(h.urls),3);good.async_shutdown.assert_not_awaited()
                 self.assertTrue(await async_unload_entry(h,b));self.assertEqual(len(h.urls),0);good.async_shutdown.assert_awaited_once()
                 self.assertEqual(len(h.services.handlers),3);h.http.async_register_static_paths.assert_awaited_once()
+    async def test_explorer_reserved_owner_reload_no_pingpong(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h=FakeHass(tmp);await async_setup(h,{})
+            good=MagicMock(last_update_success=True,async_refresh=AsyncMock(),async_shutdown=AsyncMock())
+            gtfs=MagicMock(ensure_gtfs=AsyncMock());a,b=ConfigEntry('a'),ConfigEntry('b')
+            with patch('custom_components.renfe_cercanias.RenfeGtfsManager',return_value=gtfs),patch('custom_components.renfe_cercanias.RenfeRTCoordinator',return_value=good),patch('custom_components.renfe_cercanias._transfer_explorer_registry') as move:
+                await async_setup_entry(h,a);await async_setup_entry(h,b)
+                domain=h.data[DOMAIN];domain[KEY_EXPLORER_OWNER_ENTRY]='a';domain[KEY_EXPLORER_ENTITY_CREATED]=True
+                await async_unload_entry(h,a);await asyncio.sleep(0)
+                move.assert_called_once_with(h,'a','b');h.config_entries.async_reload.assert_awaited_once_with('b')
+                # A may be re-added before B's scheduled reload. B has not created
+                # its explorer yet, so its unload must not transfer/reload A.
+                await async_setup_entry(h,a);await async_unload_entry(h,b);await asyncio.sleep(0)
+                h.config_entries.async_reload.assert_awaited_once();self.assertEqual(domain[KEY_EXPLORER_OWNER_ENTRY],'b')
+                await async_setup_entry(h,b);self.assertEqual(len(domain['loaded_entries']),2)
+
     async def test_config_flow_invalid_station_and_failed_preview(self):
         with tempfile.TemporaryDirectory() as tmp:
             f=cf.RenfeCercaniasConfigFlow();f.hass=FakeHass(tmp)
